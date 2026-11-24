@@ -25,6 +25,12 @@ Android automation bridge — HTTP API поверх uiautomator2.
     POST /swipe        {direction}    — свайп up/down/left/right
     POST /behavior/threads-post   {text, publish?} — пост у Threads
     POST /behavior/threads-metrics {serial?}       — метрики останніх дописів
+    POST /workflow/record/start {name} — почати запис дій (tap/type/press/swipe/app_start)
+    POST /workflow/record/stop        — зупинити й зберегти у workflows/<name>.json
+    GET  /workflows, GET|PUT|DELETE /workflows/{name} — список / перегляд / правка сценарію
+    POST /workflow/play {name, vars, watch_seconds} — відтворити (паузи 0.5-3 с, випадкові
+                                        точки тапів у межах елемента) + правила «елемент → дія»
+                                        (див. workflow.py: вставка даних, set_status, add_account)
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
 """
@@ -45,6 +51,7 @@ from pathlib import Path as _Path
 from pydantic import BaseModel
 
 import flows  # готові поведінки (threads_post, ...)
+import workflow  # запис/відтворення дій і правила «з'явився елемент -> дія»
 import device_profile  # профіль маскування пристрою (Шар A/Б)
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
@@ -375,6 +382,7 @@ def app_install(body: InstallBody) -> dict[str, Any]:
 def app_start(body: PackageBody) -> dict[str, Any]:
     d = dev(body.serial)
     d.app_start(body.package, wait=True)
+    workflow.record(d, d.serial, "app_start", package=body.package)
     return {"started": body.package, "current": d.app_current()}
 
 
@@ -403,12 +411,15 @@ def tap_text(body: TapTextBody) -> dict[str, Any]:
     if not el.wait(timeout=body.timeout):
         raise HTTPException(404, f"element with text '{body.text}' not found")
     el.click()
+    workflow.record(d, d.serial, "tap", selector={"text": body.text})
     return {"tapped": body.text}
 
 
 @app.post("/tap")
 def tap(body: TapBody) -> dict[str, Any]:
-    dev(body.serial).click(body.x, body.y)
+    d = dev(body.serial)
+    d.click(body.x, body.y)
+    workflow.record(d, d.serial, "tap", x=body.x, y=body.y)
     return {"tapped": [body.x, body.y]}
 
 
@@ -421,18 +432,24 @@ def type_text(body: TypeBody) -> dict[str, Any]:
             raise HTTPException(404, f"field {body.resource_id} not found")
         el.click()
     d.send_keys(body.text, clear=body.clear)
+    workflow.record(d, d.serial, "type", text=body.text, clear=body.clear,
+                    selector={"resource_id": body.resource_id} if body.resource_id else None)
     return {"typed": body.text}
 
 
 @app.post("/press")
 def press(body: PressBody) -> dict[str, Any]:
-    dev(body.serial).press(body.key)
+    d = dev(body.serial)
+    d.press(body.key)
+    workflow.record(d, d.serial, "press", key=body.key)
     return {"pressed": body.key}
 
 
 @app.post("/swipe")
 def swipe(body: SwipeBody) -> dict[str, Any]:
-    dev(body.serial).swipe_ext(body.direction)
+    d = dev(body.serial)
+    d.swipe_ext(body.direction)
+    workflow.record(d, d.serial, "swipe", direction=body.direction)
     return {"swiped": body.direction}
 
 
@@ -555,6 +572,97 @@ def behavior_threads_dm_send(body: DmSendBody) -> dict[str, Any]:
     log.info("threads_dm_send start serial=%s chats=%d", d.serial, len(body.items))
     return _run_behavior("threads_dm_send", d, flows.threads_dm_send,
                          [i.model_dump() if hasattr(i, "model_dump") else i.dict() for i in body.items])
+
+# --------------------------------- запис, сценарії та правила (workflow) ----
+class RecordStartBody(BaseModel):
+    name: str
+    serial: Optional[str] = None
+
+
+class RecordStopBody(BaseModel):
+    serial: Optional[str] = None
+    save: bool = True
+
+
+class WorkflowBody(BaseModel):
+    steps: list[dict[str, Any]] = []
+    rules: list[dict[str, Any]] = []
+
+
+class PlayBody(BaseModel):
+    name: Optional[str] = None            # збережений сценарій...
+    steps: Optional[list[dict[str, Any]]] = None   # ...або кроки прямо в запиті
+    rules: list[dict[str, Any]] = []
+    vars: dict[str, Any] = {}             # значення для {{змінних}} (логін, пароль, статус…)
+    watch_seconds: float = 0              # >0: після кроків стежити за правилами
+    serial: Optional[str] = None
+
+
+def _wf_call(fn, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except (ValueError, workflow.MissingVar) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/workflow/record/start")
+def workflow_record_start(body: RecordStartBody) -> dict[str, Any]:
+    """Почати запис: далі кожен /tap, /type, /press, /swipe, /app/start пишеться кроком."""
+    d = dev(body.serial)
+    return _wf_call(workflow.record_start, body.name, d.serial)
+
+
+@app.get("/workflow/record/status")
+def workflow_record_status(serial: Optional[str] = None) -> dict[str, Any]:
+    return workflow.record_status(serial or DEFAULT_SERIAL)
+
+
+@app.post("/workflow/record/stop")
+def workflow_record_stop(body: Optional[RecordStopBody] = None) -> dict[str, Any]:
+    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    return _wf_call(workflow.record_stop, serial, body.save if body else True)
+
+
+@app.get("/workflows")
+def workflows_list() -> dict[str, Any]:
+    return {"workflows": workflow.list_workflows()}
+
+
+@app.get("/workflows/{name}")
+def workflows_get(name: str) -> dict[str, Any]:
+    return _wf_call(workflow.load_workflow, name)
+
+
+@app.put("/workflows/{name}")
+def workflows_put(name: str, body: WorkflowBody) -> dict[str, Any]:
+    """Зберегти/відредагувати сценарій вручну (додати правила, замінити текст на {{vars}})."""
+    return _wf_call(workflow.save_workflow, name, {"steps": body.steps, "rules": body.rules})
+
+
+@app.delete("/workflows/{name}")
+def workflows_delete(name: str) -> dict[str, Any]:
+    _wf_call(workflow.delete_workflow, name)
+    return {"deleted": name}
+
+
+@app.post("/workflow/play")
+def workflow_play(body: PlayBody) -> dict[str, Any]:
+    """Відтворити сценарій (з паузами 0.5-3 с і випадковими точками тапів) та, за
+    потреби, стежити за правилами. Виконується ексклюзивно на пристрої."""
+    if body.name:
+        wf = _wf_call(workflow.load_workflow, body.name)
+        if body.rules:
+            wf["rules"] = body.rules
+    elif body.steps is not None or body.rules:
+        wf = {"steps": body.steps or [], "rules": body.rules}
+    else:
+        raise HTTPException(400, "потрібен name або steps/rules")
+    d = dev(body.serial)
+    log.info("workflow_play serial=%s name=%s steps=%d rules=%d", d.serial, body.name,
+             len(wf.get("steps", [])), len(wf.get("rules", [])))
+    return _run_behavior("workflow_play", d, workflow.play, wf, body.vars, body.watch_seconds)
 
 
 # ----------------------------------------- профіль маскування пристрою ----

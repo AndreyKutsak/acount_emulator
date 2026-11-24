@@ -37,6 +37,8 @@ from typing import Any, Optional
 
 import uiautomator2 as u2
 
+import humanize
+
 THREADS_PKG = "com.instagram.barcelona"
 BROADCAST_IDLE_TIMEOUT = 480
 
@@ -107,7 +109,8 @@ def _center(bounds: str) -> tuple[int, int]:
 
 
 def _tap(d: u2.Device, node: dict[str, str]) -> None:
-    d.click(*_center(node["bounds"]))
+    """Тап у випадкову точку всередині елемента після випадкової паузи (0.5-3 с)."""
+    humanize.tap(d, node["bounds"])
 
 
 # --- екран / блокування (важливо для фізичних телефонів) ---------------------
@@ -671,6 +674,7 @@ def _dm_collect_rows(d: u2.Device, folder: str) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+            "bounds": (rx1, ry1, rx2, ry2),
 def _dm_scroll_top(d: u2.Device) -> None:
     for _ in range(3):
         d.swipe_ext("down", scale=0.7)
@@ -763,7 +767,7 @@ def threads_dm_scan(d: u2.Device, folders: Optional[list[str]] = None, known: Op
                 if not row:
                     step("row %s not found again", r["username"])
                     continue
-                d.click(*row["center"])
+                humanize.tap(d, row["bounds"])
                 time.sleep(3.0)
                 msgs = _dm_messages(d.dump_hierarchy())
                 opened += 1
@@ -790,7 +794,7 @@ def _dm_send_one(d: u2.Device, item: dict[str, Any], timeout: float, step) -> No
         row = _dm_find_row(d, folder, username)
         if not row:
             raise RuntimeError(f"чат {username} не знайдено в «{DM_FOLDER_TEXTS[folder][0]}»")
-        d.click(*row["center"])
+        humanize.tap(d, row["bounds"])
         time.sleep(random.uniform(2.5, 5.0))   # людина спершу читає
         if folder == "requests":
             accept = _wait(d, timeout=timeout, text=DM_ACCEPT_TEXTS)
@@ -942,6 +946,7 @@ def _open_conversations(d: u2.Device, timeout: float, step) -> None:
             raise RuntimeError(f"вкладку «Дії» не знайдено ({ACTIVITY_TAB_ID})")
         d.swipe_ext("down", scale=0.3)   # повернути сховану нижню панель
         time.sleep(1.0)
+            "reply_bounds": reply_btn.attrib["bounds"],
         _tap(d, _find(d, resource_id=ACTIVITY_TAB_ID) or tab)
         if _wait(d, timeout=6, text=ACTIVITY_TITLE_TEXTS):
             break
@@ -1016,7 +1021,7 @@ def threads_comments_reply(d: u2.Device, items: list[dict[str, Any]], timeout: f
             row = _find_comment_row(d, item)
             if not row:
                 raise RuntimeError(f"коментар {author} не знайдено в «Розмовах»")
-            d.click(*row["reply_center"])
+            humanize.tap(d, row["reply_bounds"])
             field = _wait(d, timeout=timeout, resource_id="new_thread_screen_composer")
             if not field:
                 raise RuntimeError("вікно відповіді не відкрилось (new_thread_screen_composer)")

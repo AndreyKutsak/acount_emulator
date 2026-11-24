@@ -39,6 +39,8 @@
   input,select{font:inherit;color:var(--fg);background:var(--panel2);border:1px solid var(--border);
     border-radius:8px;padding:8px 10px;min-width:0}
   input{flex:1}
+  textarea{width:100%;font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--fg);background:var(--panel2);
+    border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical}
   label.chk{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
   .steps{list-style:none;margin:0;padding:0;max-height:210px;overflow:auto;font-size:13px}
   .steps li{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--border);
@@ -114,18 +116,33 @@
       <div class="muted" style="margin-top:6px;font-size:12px">x86_64-образ: потрібен x86/universal APK (ARM-only не стане)</div>
     </div>
 
-    <!-- NO-CODE RECORDER -->
+    <!-- NO-CODE RECORDER (серверний запис: /workflow/*) -->
     <div class="card">
       <h2>Запис дій (no-code автоматизація)</h2>
       <div class="grid" style="margin-bottom:10px">
+        <input id="wfName" placeholder="ім'я сценарію (латиниця, цифри, - _)" style="max-width:240px">
         <button id="recBtn">● Почати запис</button>
-        <button class="primary" id="replayBtn">▶ Повторити</button>
-        <button id="clearBtn">Очистити</button>
-        <button id="exportBtn">⬇ JSON</button>
-        <label class="chk">пауза <input id="delayInput" type="number" value="1000" style="width:72px"> мс</label>
+        <button id="refreshWf">↻ сценарії</button>
       </div>
       <ol class="steps" id="stepsList"></ol>
-      <div class="muted" id="stepsHint" style="font-size:12px">Увімкни запис і просто користуйся панеллю — кожна дія запишеться. Потім «Повторити».</div>
+      <div class="muted" id="stepsHint" style="font-size:12px">Введіть ім'я й натисніть «Почати запис», далі користуйтесь панеллю: кожна дія запишеться на мості (тапи - разом з елементом під пальцем). «Зупинити запис» збереже сценарій.</div>
+    </div>
+
+    <div class="card">
+      <h2>Збережені сценарії</h2>
+      <div class="grid" style="margin-bottom:10px">
+        <select id="wfSelect" style="min-width:200px"></select>
+        <button class="primary" id="playBtn">▶ Відтворити</button>
+        <button id="wfLoadBtn">✎ Відкрити JSON</button>
+        <button id="wfSaveBtn">💾 Зберегти</button>
+        <button id="wfDelBtn">🗑 Видалити</button>
+        <label class="chk">стежити за правилами <input id="watchSec" type="number" value="0" min="0" style="width:64px"> с</label>
+      </div>
+      <div class="muted" style="font-size:12px;margin-bottom:4px">Змінні для {{…}} (JSON), напр. {"login":"anna","password":"…","id":"…"}</div>
+      <textarea id="wfVars" rows="2" spellcheck="false">{}</textarea>
+      <div class="muted" style="font-size:12px;margin:8px 0 4px">Сценарій (JSON: steps + rules «з'явився елемент → дія»). Паузи 0.5–3 с і випадкові точки тапів додаються автоматично.</div>
+      <textarea id="wfJson" rows="12" spellcheck="false" placeholder="Оберіть сценарій і натисніть «Відкрити JSON»"></textarea>
+      <pre id="playOut" class="muted" style="white-space:pre-wrap;font-size:12px;margin:8px 0 0"></pre>
     </div>
   </div>
 </div>
@@ -135,9 +152,6 @@
 <script>
 const API = location.origin;              // панель віддається самим мостом → той самий origin
 document.getElementById('bridgeUrl').textContent = API;
-
-let recording = false;
-const steps = [];
 
 // ---- helpers ----
 function toast(msg, isErr){
@@ -157,32 +171,14 @@ async function api(method, path, body){
   }
   return r.headers.get('content-type')?.includes('json') ? r.json() : r;
 }
-// запис кроку, якщо увімкнено
-function record(action, params){
-  if(!recording) return;
-  steps.push({action, params:params||{}});
-  renderSteps();
-}
-function renderSteps(){
-  const ol = document.getElementById('stepsList');
-  ol.innerHTML = '';
-  steps.forEach((s,i)=>{
-    const li=document.createElement('li');
-    li.innerHTML = `<span><span class="k">${s.action}</span> ${JSON.stringify(s.params)}</span>`
-      + `<button data-del="${i}">✕</button>`;
-    ol.appendChild(li);
-  });
-  document.getElementById('stepsHint').style.display = steps.length? 'none':'block';
-}
-
 // ---- actions (кожна і виконує, і записує) ----
-async function doPress(key){ await api('POST','/press',{key}); record('press',{key}); refresh(); }
-async function doSwipe(direction){ await api('POST','/swipe',{direction}); record('swipe',{direction}); refresh(); }
-async function doTap(x,y){ await api('POST','/tap',{x,y}); record('tap',{x,y}); refresh(); }
-async function doType(text){ await api('POST','/type',{text}); record('type',{text}); refresh(); }
-async function doStart(pkg){ await api('POST','/app/start',{package:pkg}); record('app_start',{package:pkg}); refresh(); }
-async function doStop(pkg){ await api('POST','/app/stop',{package:pkg}); record('app_stop',{package:pkg}); }
-async function doInstall(source){ await api('POST','/app/install',{source}); record('install',{source}); }
+async function doPress(key){ await api('POST','/press',{key}); refresh(); }
+async function doSwipe(direction){ await api('POST','/swipe',{direction}); refresh(); }
+async function doTap(x,y){ await api('POST','/tap',{x,y}); refresh(); }
+async function doType(text){ await api('POST','/type',{text}); refresh(); }
+async function doStart(pkg){ await api('POST','/app/start',{package:pkg}); refresh(); }
+async function doStop(pkg){ await api('POST','/app/stop',{package:pkg}); }
+async function doInstall(source){ await api('POST','/app/install',{source}); }
 
 // ---- live screen ----
 let liveTimer=null;
@@ -240,34 +236,100 @@ document.getElementById('installBtn').onclick=()=>{
 document.getElementById('reloadApps').onclick=loadApps;
 document.getElementById('allAppsChk').onchange=loadApps;
 
-// ---- recorder ----
-document.getElementById('recBtn').onclick=function(){
-  recording=!recording;
-  this.textContent = recording ? '⏸ Зупинити запис' : '● Почати запис';
-  this.classList.toggle('rec', recording);
-  toast(recording?'запис увімкнено':'запис вимкнено');
+// ---- recorder + сценарії (сервер: /workflow/*, /workflows/*) ----
+const $ = id => document.getElementById(id);
+let recording = false, recTimer = null;
+
+function renderSteps(steps){
+  const ol = $('stepsList');
+  ol.innerHTML = '';
+  (steps||[]).forEach(st=>{
+    const li = document.createElement('li');
+    const sp = document.createElement('span');
+    const k = document.createElement('span'); k.className = 'k'; k.textContent = st.action;
+    const {action, ...rest} = st;
+    sp.append(k, ' ' + JSON.stringify(rest));
+    li.appendChild(sp); ol.appendChild(li);
+  });
+  $('stepsHint').style.display = (steps||[]).length ? 'none' : 'block';
+}
+function setRecUi(on){
+  recording = on;
+  $('recBtn').textContent = on ? '⏹ Зупинити запис' : '● Почати запис';
+  $('recBtn').classList.toggle('rec', on);
+  clearInterval(recTimer);
+  if(on) recTimer = setInterval(pollRec, 1200);
+}
+async function pollRec(){
+  try{
+    const r = await api('GET','/workflow/record/status');
+    if(r.recording) renderSteps(r.items);
+    else if(recording) setRecUi(false);
+    return r;
+  }catch{}
+}
+$('recBtn').onclick = async ()=>{
+  try{
+    if(!recording){
+      const name = $('wfName').value.trim();
+      if(!name) return toast("введіть ім'я сценарію", true);
+      await api('POST','/workflow/record/start',{name});
+      setRecUi(true); renderSteps([]); toast('запис увімкнено');
+    }else{
+      const wf = await api('POST','/workflow/record/stop',{});
+      setRecUi(false); renderSteps(wf.steps);
+      toast('збережено: '+wf.name+' ('+wf.steps.length+' кроків)');
+      await loadWorkflows(wf.name);
+    }
+  }catch(err){ toast(err.message,true); }
 };
-document.getElementById('clearBtn').onclick=()=>{ steps.length=0; renderSteps(); };
-document.getElementById('exportBtn').onclick=()=>{
-  const blob=new Blob([JSON.stringify(steps,null,2)],{type:'application/json'});
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download='android-flow.json'; a.click();
+
+async function loadWorkflows(select){
+  try{
+    const d = await api('GET','/workflows');
+    const sel = $('wfSelect'), cur = select || sel.value;
+    sel.innerHTML = '';
+    (d.workflows||[]).forEach(w=>{
+      const o = document.createElement('option'); o.value = w.name;
+      o.textContent = w.error ? w.name+' (помилка)' : `${w.name} · ${w.steps} кр. · ${w.rules} прав.`;
+      sel.appendChild(o);
+    });
+    if(cur) sel.value = cur;
+  }catch(err){ toast(err.message,true); }
+}
+$('refreshWf').onclick = ()=>loadWorkflows();
+$('wfLoadBtn').onclick = async ()=>{
+  const n = $('wfSelect').value; if(!n) return;
+  try{
+    const wf = await api('GET','/workflows/'+encodeURIComponent(n));
+    $('wfJson').value = JSON.stringify(wf,null,2); renderSteps(wf.steps); $('wfName').value = n;
+  }catch(err){ toast(err.message,true); }
 };
-document.getElementById('stepsList').onclick=e=>{
-  const i=e.target.dataset?.del;
-  if(i!=null){ steps.splice(+i,1); renderSteps(); }
+$('wfSaveBtn').onclick = async ()=>{
+  const n = $('wfSelect').value || $('wfName').value.trim();
+  if(!n) return toast("оберіть сценарій або введіть ім'я", true);
+  try{
+    const wf = JSON.parse($('wfJson').value);
+    await api('PUT','/workflows/'+encodeURIComponent(n),{steps:wf.steps||[], rules:wf.rules||[]});
+    toast('збережено '+n); await loadWorkflows(n);
+  }catch(err){ toast(err.message,true); }
 };
-document.getElementById('replayBtn').onclick=async()=>{
-  const delay=+document.getElementById('delayInput').value||800;
-  const wasRec=recording; recording=false;           // під час повтору не записуємо
-  const map={press:'/press',swipe:'/swipe',tap:'/tap',type:'/type',
-             app_start:'/app/start',app_stop:'/app/stop',install:'/app/install'};
-  toast('повтор '+steps.length+' кроків…');
-  for(const s of steps){
-    try{ await api('POST',map[s.action],s.params); }catch(err){ toast('крок '+s.action+': '+err.message,true); }
-    await refresh(); await new Promise(r=>setTimeout(r,delay));
-  }
-  recording=wasRec; toast('повтор завершено');
+$('wfDelBtn').onclick = async ()=>{
+  const n = $('wfSelect').value;
+  if(!n || !confirm('Видалити сценарій '+n+'?')) return;
+  try{ await api('DELETE','/workflows/'+encodeURIComponent(n)); toast('видалено'); $('wfJson').value = ''; await loadWorkflows(); }
+  catch(err){ toast(err.message,true); }
+};
+$('playBtn').onclick = async ()=>{
+  const n = $('wfSelect').value; if(!n) return toast('оберіть сценарій', true);
+  let vars; try{ vars = JSON.parse($('wfVars').value || '{}'); }catch{ return toast('змінні: некоректний JSON', true); }
+  const btn = $('playBtn'); btn.disabled = true; $('playOut').textContent = 'виконується…';
+  try{
+    const r = await api('POST','/workflow/play',{name:n, vars, watch_seconds:+$('watchSec').value||0});
+    $('playOut').textContent = (r.ok ? '✔ готово' : '✖ є помилки') + '\n' + JSON.stringify(r,null,2);
+    toast(r.ok ? 'сценарій виконано' : 'сценарій завершився з помилкою', !r.ok);
+  }catch(err){ $('playOut').textContent = ''; toast(err.message,true); }
+  btn.disabled = false; refresh();
 };
 
 // ---- apps + header ----
@@ -301,7 +363,9 @@ async function pollHeader(){
 setLive(true);
 loadApps();
 pollHeader(); setInterval(pollHeader, 2500);
-renderSteps();
+renderSteps([]);
+loadWorkflows();
+pollRec().then(r=>{ if(r && r.recording){ $('wfName').value = r.name; setRecUi(true); } });
 </script>
 </body>
 </html>
