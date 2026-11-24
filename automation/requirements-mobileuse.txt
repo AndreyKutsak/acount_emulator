@@ -1,0 +1,2 @@
+# Окреме середовище для mobile_agent.py (.venv-mobileuse). Не змішувати з requirements.txt моста.
+mobile-use==0.3.0

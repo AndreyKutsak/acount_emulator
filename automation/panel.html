@@ -144,6 +144,21 @@
       <textarea id="wfJson" rows="12" spellcheck="false" placeholder="Оберіть сценарій і натисніть «Відкрити JSON»"></textarea>
       <pre id="playOut" class="muted" style="white-space:pre-wrap;font-size:12px;margin:8px 0 0"></pre>
     </div>
+
+    <!-- AI-АГЕНТ (mobile-use + Ollama): /agent/* -->
+    <div class="card">
+      <h2>AI-агент (завдання природною мовою)</h2>
+      <textarea id="agGoal" rows="2" spellcheck="false" placeholder="Напр.: Відкрий Налаштування і вимкни Wi-Fi"></textarea>
+      <div class="grid" style="margin-top:8px">
+        <label class="chk">кроків <input id="agSteps" type="number" value="10" min="1" max="60" style="width:64px"></label>
+        <input id="agModel" placeholder="модель Ollama (порожньо = за замовч.)" style="max-width:260px">
+        <button class="primary" id="agRun">▶ Запустити агента</button>
+        <button id="agStop">⏹ Стоп</button>
+      </div>
+      <div class="muted" id="agState" style="font-size:12px;margin-top:8px">—</div>
+      <pre id="agLog" class="muted" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;margin:6px 0 0"></pre>
+      <div class="muted" style="font-size:12px;margin-top:6px">Агент сам обирає дії на екрані: пробуйте на емуляторі/тестовому акаунті. Поки він працює, пристрій зайнятий для інших сценаріїв.</div>
+    </div>
   </div>
 </div>
 
@@ -332,6 +347,38 @@ $('playBtn').onclick = async ()=>{
   btn.disabled = false; refresh();
 };
 
+// ---- AI-агент (mobile-use + Ollama) ----
+let agTimer = null;
+function agRender(st){
+  const running = !!st.running;
+  $('agRun').disabled = running;
+  let t;
+  if(st.idle) t = st.ready ? 'агент не запускався' : ('недоступний: ' + (st.hint || ''));
+  else if(running) t = `працює ${st.elapsed} с · до ${st.steps} кроків · «${st.goal}»`;
+  else t = (st.stopped ? 'зупинено' : (st.returncode === 0 ? '✔ завершено' : '✖ помилка (код ' + st.returncode + ')'))
+        + ` · ${st.elapsed} с · «${st.goal}»`;
+  $('agState').textContent = t;
+  const pre = $('agLog'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+  pre.textContent = (st.log || []).join('\n');
+  if(atBottom) pre.scrollTop = pre.scrollHeight;
+  clearInterval(agTimer);
+  if(running) agTimer = setInterval(agPoll, 2000);
+}
+async function agPoll(){
+  try{ const st = await api('GET','/agent/status'); agRender(st); if(!st.running) refresh(); }catch{}
+}
+$('agRun').onclick = async ()=>{
+  const goal = $('agGoal').value.trim();
+  if(!goal) return toast('опишіть завдання', true);
+  try{
+    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value.trim()||null});
+    agRender(st); toast('агента запущено');
+  }catch(err){ toast(err.message,true); }
+};
+$('agStop').onclick = async ()=>{
+  try{ await api('POST','/agent/stop',{}); toast('зупиняю…'); setTimeout(agPoll, 800); }catch(err){ toast(err.message,true); }
+};
+
 // ---- apps + header ----
 async function loadApps(){
   try{
@@ -365,6 +412,7 @@ loadApps();
 pollHeader(); setInterval(pollHeader, 2500);
 renderSteps([]);
 loadWorkflows();
+agPoll();
 pollRec().then(r=>{ if(r && r.recording){ $('wfName').value = r.name; setRecUi(true); } });
 </script>
 </body>

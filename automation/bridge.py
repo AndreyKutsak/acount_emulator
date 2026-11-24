@@ -31,6 +31,8 @@ Android automation bridge — HTTP API поверх uiautomator2.
     POST /workflow/play {name, vars, watch_seconds} — відтворити (паузи 0.5-3 с, випадкові
                                         точки тапів у межах елемента) + правила «елемент → дія»
                                         (див. workflow.py: вставка даних, set_status, add_account)
+    POST /agent/run {goal, steps?, model?} — AI-агент (mobile-use + Ollama) виконує завдання природною мовою
+    GET  /agent/status, POST /agent/stop   — журнал і зупинка агента
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
 """
@@ -52,6 +54,7 @@ from pydantic import BaseModel
 
 import flows  # готові поведінки (threads_post, ...)
 import workflow  # запис/відтворення дій і правила «з'явився елемент -> дія»
+import agent_runner  # mobile-use + Ollama (окремий venv, фоновий підпроцес)
 import device_profile  # профіль маскування пристрою (Шар A/Б)
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
@@ -663,6 +666,52 @@ def workflow_play(body: PlayBody) -> dict[str, Any]:
     log.info("workflow_play serial=%s name=%s steps=%d rules=%d", d.serial, body.name,
              len(wf.get("steps", [])), len(wf.get("rules", [])))
     return _run_behavior("workflow_play", d, workflow.play, wf, body.vars, body.watch_seconds)
+
+# ------------------------------- AI-агент (mobile-use поверх Ollama) ----
+class AgentRunBody(BaseModel):
+    goal: str
+    steps: int = 10               # максимум кроків агента (1-60)
+    model: Optional[str] = None   # візуальна модель Ollama; інакше MOBILEUSE_MODEL / qwen2.5vl:3b
+    serial: Optional[str] = None
+
+
+@app.post("/agent/run")
+def agent_run(body: AgentRunBody) -> dict[str, Any]:
+    """Запустити агента у фоні. Пристрій зайнятий, доки агент працює (як і для поведінок)."""
+    missing = agent_runner.available()
+    if missing:
+        raise HTTPException(503, missing)
+    if not body.goal.strip():
+        raise HTTPException(400, "goal обов'язковий")
+    d = dev(body.serial)
+    with _behavior_guard:
+        lk = _behavior_locks.setdefault(d.serial, threading.Lock())
+    if not lk.acquire(blocking=False):
+        raise HTTPException(409, f"device {d.serial} is busy with another behavior")
+    try:
+        job = agent_runner.start(d.serial, body.goal, body.steps, body.model, on_done=lk.release)
+    except RuntimeError as exc:
+        lk.release()
+        raise HTTPException(409, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        lk.release()
+        log.exception("agent_run failed to start")
+        raise HTTPException(400, f"agent_run: {exc}")
+    log.info("agent_run start serial=%s steps=%d goal=%r", d.serial, job.steps, body.goal[:80])
+    return job.view()
+
+
+@app.get("/agent/status")
+def agent_status(serial: Optional[str] = None) -> dict[str, Any]:
+    st = agent_runner.status(serial or DEFAULT_SERIAL)
+    return st or {"running": False, "idle": True, "ready": agent_runner.available() is None,
+                  "hint": agent_runner.available()}
+
+
+@app.post("/agent/stop")
+def agent_stop(body: Optional[SerialBody] = None) -> dict[str, Any]:
+    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    return {"stopped": agent_runner.stop(serial)}
 
 
 # ----------------------------------------- профіль маскування пристрою ----
