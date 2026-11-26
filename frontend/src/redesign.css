@@ -1291,3 +1291,159 @@ a.btn {
     padding: 22px 18px 18px;
   }
 }
+
+/* --- Розсилка в Telegram-чати --- */
+.broadcast-dialog {
+  max-width: 680px;
+}
+
+.broadcast-fieldset {
+  border: 0;
+  margin: 0 0 16px;
+  padding: 0;
+  min-width: 0;
+}
+
+/* Підказка під одним полем не зсуває сусідні. */
+.broadcast-fieldset .form-grid {
+  align-items: start;
+}
+
+.broadcast-fieldset > legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+
+/* Примітка чату: два варіанти поруч, обраний - з акцентною рамкою. */
+.broadcast-policy {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.broadcast-policy-option {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.broadcast-policy-option input {
+  margin-top: 3px;
+}
+
+.broadcast-policy-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.broadcast-policy-option strong {
+  font-size: 14px;
+}
+
+.broadcast-policy-option.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.broadcast-variant {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.broadcast-variant .field {
+  width: 100%;
+}
+
+.broadcast-interval {
+  display: flex;
+  gap: 6px;
+}
+
+.broadcast-interval input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.broadcast-interval select {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.broadcast-log {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.policy-badge {
+  display: inline-flex;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Перевірка посилань: рядок на посилання, смуга зліва - вердикт. */
+.link-check {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.link-check-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px 6px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+  font-size: 13px;
+}
+
+.link-check-url {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.link-check-label {
+  color: var(--text-muted);
+}
+
+.link-check-warning {
+  color: var(--warning);
+}
+
+.link-check-error {
+  color: var(--danger);
+}
+
+.link-check-empty {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .broadcast-policy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

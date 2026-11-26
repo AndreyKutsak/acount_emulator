@@ -9,11 +9,13 @@ import TelegramTemplatesPanel from '../components/TelegramTemplatesPanel';
 import TelegramAutoCommentPanel from '../components/TelegramAutoCommentPanel';
 import TelegramAutoReplyPanel from '../components/TelegramAutoReplyPanel';
 import TelegramLimitsPanel from '../components/TelegramLimitsPanel';
+import TelegramBroadcastPanel from '../components/TelegramBroadcastPanel';
 
 const SECTIONS = [
   { id: 'accounts', label: 'Акаунти й чати' },
   { id: 'templates', label: 'Заготовки коментарів' },
   { id: 'auto', label: 'Автокоментування' },
+  { id: 'broadcast', label: 'Розсилка в чати' },
   { id: 'replies', label: 'Автовідповіді в особистих' },
   { id: 'limits', label: 'Ліміти й безпека' },
 ];
@@ -27,6 +29,8 @@ export default function TelegramPage() {
   const [newLogin, setNewLogin] = useState(null);
   // Set by a chat's "Автокоментар" button: opens the task form for that chat.
   const [autoPreset, setAutoPreset] = useState(null);
+  // Те саме для кнопки «Розсилка»: форма розсилки в цей чат.
+  const [broadcastPreset, setBroadcastPreset] = useState(null);
 
   const load = async () => {
     try {
@@ -73,7 +77,7 @@ export default function TelegramPage() {
         <div>
           <h2>Telegram</h2>
           <p className="page-subtitle">
-            Акаунти Telegram, їхні групи й канали, коментарі до постів, автокоментування за розкладом і автовідповіді в особистих
+            Акаунти Telegram, їхні групи й канали, коментарі до постів, автокоментування й розсилка за розкладом, автовідповіді в особистих
           </p>
         </div>
       </div>
@@ -121,6 +125,10 @@ export default function TelegramPage() {
                 setAutoPreset({ accountId: selected._id, chat });
                 setSection('auto');
               }}
+              onBroadcast={(chat) => {
+                setBroadcastPreset({ accountId: selected._id, chat });
+                setSection('broadcast');
+              }}
             />
           )}
         </>
@@ -128,6 +136,13 @@ export default function TelegramPage() {
       {section === 'templates' && <TelegramTemplatesPanel />}
       {section === 'replies' && <TelegramAutoReplyPanel accounts={accounts} />}
       {section === 'limits' && <TelegramLimitsPanel accounts={accounts} />}
+      {section === 'broadcast' && (
+        <TelegramBroadcastPanel
+          accounts={accounts}
+          preset={broadcastPreset}
+          onPresetUsed={() => setBroadcastPreset(null)}
+        />
+      )}
       {section === 'auto' && (
         <TelegramAutoCommentPanel
           accounts={accounts}

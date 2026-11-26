@@ -6,6 +6,7 @@ const vpnCheckService = require("./services/vpnCheckService");
 const scheduler = require("./services/scheduler");
 const telegramAutoComment = require("./services/telegramAutoComment");
 const telegramAutoReply = require("./services/telegramAutoReply");
+const telegramBroadcast = require("./services/telegramBroadcast");
 const emulatorService = require("./services/emulatorService");
 const TelegramAccount = require("./models/TelegramAccount");
 const postWords = require("./services/postWords");
@@ -36,6 +37,7 @@ connectDB()
       scheduler.startScheduledChecks();
       telegramAutoComment.start();
       telegramAutoReply.start();
+      telegramBroadcast.start();
 
       // Автостарт Android-емулятора (ANDROID_AUTOSTART=true). Із затримкою — щоб
       // ManyFaces (:8000) встиг піднятись, якщо все стартує разом (start-all.bat).
@@ -58,6 +60,7 @@ connectDB()
       scheduler.stopScheduledChecks();
       telegramAutoComment.stop();
       telegramAutoReply.stop();
+      telegramBroadcast.stop();
     };
     const rc = runtimeConfig.get();
     rc.onChange((s) => {

@@ -8,6 +8,7 @@ const { returnBigInt } = require("telegram/Helpers");
 const utils = require("telegram/Utils");
 const { encrypt, decrypt } = require("./cryptoService");
 const limits = require("./telegramLimits");
+const postMedia = require("./postMedia");
 
 const IDLE_DISCONNECT_MS = 10 * 60 * 1000;
 
@@ -213,12 +214,34 @@ function chatType(entity) {
   return entity.broadcast ? "channel" : "supergroup";
 }
 
+// Чому акаунт не може надсилати повідомлення в чат, або "" - може. За правами,
+// які Telegram віддає разом із чатом, без окремих запитів.
+function writeBlock(entity) {
+  if (entity.creator || entity.adminRights) {
+    if (entity.className === "Channel" && entity.broadcast && !entity.creator && !entity.adminRights?.postMessages) {
+      return "у каналі акаунт адміністратор без права публікувати";
+    }
+    return "";
+  }
+  if (entity.className === "Channel" && entity.broadcast) {
+    return "у каналі публікують лише адміністратори, а акаунт підписник";
+  }
+  const banned = entity.bannedRights;
+  if (banned?.sendMessages || banned?.sendPlain) return "акаунту заборонено писати в цій групі";
+  const defaults = entity.defaultBannedRights;
+  if (defaults?.sendMessages || defaults?.sendPlain) return "у групі писати можуть лише адміністратори";
+  return "";
+}
+
 function toChatSummary(entity) {
+  const block = writeBlock(entity);
   return {
     id: String(utils.getPeerId(entity)),
     title: entity.title || "",
     username: usernameOf(entity),
     type: chatType(entity),
+    canWrite: !block,
+    writeBlock: block,
     membersCount: entity.participantsCount ?? null,
     // On a channel: it has a discussion group where post comments live.
     // On a supergroup: it is such a discussion group.
@@ -419,6 +442,40 @@ async function listPosts(account, chatRef, { limit = 20, offsetId = 0 } = {}) {
   });
 }
 
+// A post (with its album) ready to move into a Threads post: the text plus the
+// photos downloaded to the server. Other media (video, files) is skipped, since
+// the Threads form takes photos only.
+async function importPost(account, chatRef, postId) {
+  return withClient(account, async (client) => {
+    const peer = await resolvePeer(client, chatRef);
+    const [main] = await client.getMessages(peer, { ids: [postId] });
+    if (!main || main.className !== "Message") throw badRequest("Пост не знайдено");
+    let album = [main];
+    if (main.groupedId) {
+      // An album is up to 10 neighbouring messages sharing one groupedId.
+      const ids = [];
+      for (let id = postId - 9; id <= postId + 9; id++) if (id > 0) ids.push(id);
+      const near = await client.getMessages(peer, { ids });
+      album = near
+        .filter((m) => m && m.className === "Message" && String(m.groupedId) === String(main.groupedId))
+        .sort((a, b) => a.id - b.id);
+    }
+    const text = (album.find((m) => m.message) || main).message || "";
+    const images = [];
+    let skippedMedia = 0;
+    for (const message of album) {
+      if (!message.media) continue;
+      if (!message.photo) {
+        skippedMedia += 1;
+        continue;
+      }
+      const buffer = await client.downloadMedia(message, {});
+      if (buffer && buffer.length) images.push(await postMedia.saveBuffer(buffer, ".jpg"));
+    }
+    return { text, images: images.slice(0, postMedia.MAX_IMAGES), skippedMedia, url: messageUrl(main) };
+  });
+}
+
 function toComment(message) {
   const sender = message.sender;
   const replyTo = message.replyTo;
@@ -547,6 +604,140 @@ async function sendComment(account, chatRef, postId, text, { source = "auto" } =
   });
 }
 
+// ---------- messages in a chat ----------
+
+// Звичайне повідомлення в групу, супергрупу або канал (від імені акаунта), у
+// межах лімітів активності акаунта. -> { id, date, url }
+async function sendChatMessage(account, chatRef, text, { source = "auto" } = {}) {
+  return withClient(account, async (client) => {
+    const peer = await resolvePeer(client, chatRef);
+    const chatId = String(utils.getPeerId(peer));
+    const op = {
+      kind: "chat",
+      chatId,
+      texts: [text],
+      joinedAt: await limits.joinedAt(account, chatId, () => selfJoinDate(client, peer)),
+    };
+    const sent = await limits.guard(
+      account,
+      op,
+      // Текст іде як є, без розбору markdown.
+      () => client.sendMessage(peer, { message: text, parseMode: false }),
+      { source },
+    );
+    return {
+      id: sent?.id ?? null,
+      date: toDate(sent?.date) || new Date().toISOString(),
+      url: sent ? messageUrl(sent) : "",
+    };
+  });
+}
+
+// ---------- what a Telegram link points to ----------
+
+const LINK_CACHE_MS = 6 * 3600 * 1000;
+const MAX_LINKS_PER_CHECK = 10;
+// resolveKey -> { info, at }. Пошук за назвою в Telegram має жорсткий ліміт, тому
+// одна й та сама назва не перепитується частіше, ніж раз на кілька годин.
+const linkCache = new Map();
+
+function describeEntity(entity) {
+  if (entity.className === "User") {
+    return {
+      type: entity.bot ? "bot" : "user",
+      title: utils.getDisplayName(entity),
+      username: usernameOf(entity),
+    };
+  }
+  return {
+    type: chatType(entity),
+    title: entity.title || "",
+    username: usernameOf(entity),
+    membersCount: entity.participantsCount ?? null,
+  };
+}
+
+async function inspectOne(client, link) {
+  if (link.kind === "tg_invite") {
+    // Лише перегляд запрошення: акаунт нікуди не вступає.
+    const invite = await client.invoke(new Api.messages.CheckChatInvite({ hash: link.hash }));
+    if (invite.className === "ChatInvite") {
+      return {
+        type: invite.broadcast ? "channel" : invite.megagroup ? "supergroup" : "group",
+        title: invite.title || "",
+        membersCount: invite.participantsCount ?? null,
+        requestNeeded: Boolean(invite.requestNeeded),
+      };
+    }
+    return { ...describeEntity(invite.chat), member: invite.className === "ChatInviteAlready" };
+  }
+  return describeEntity(await client.getEntity(link.username));
+}
+
+const MISSING_ERRORS = new Set([
+  "USERNAME_NOT_OCCUPIED",
+  "USERNAME_INVALID",
+  "INVITE_HASH_EXPIRED",
+  "INVITE_HASH_INVALID",
+  "INVITE_HASH_EMPTY",
+]);
+
+// Чим є Telegram-посилання насправді. links - результат messageLinks.extractLinks,
+// keyOf - messageLinks.resolveKey. -> { [key]: { type, title, membersCount, error } },
+// де type: group | supergroup | channel | user | bot | missing | unknown.
+async function inspectLinks(account, links, keyOf) {
+  const wanted = new Map();
+  for (const link of links) {
+    const key = keyOf(link);
+    if (key && !wanted.has(key)) wanted.set(key, link);
+  }
+  const result = {};
+  const toAsk = [];
+  for (const [key, link] of wanted) {
+    const cached = linkCache.get(key);
+    if (cached && Date.now() - cached.at < LINK_CACHE_MS) result[key] = cached.info;
+    else toAsk.push([key, link]);
+  }
+  if (!toAsk.length) return result;
+  await withClient(account, async (client) => {
+    let stop = null;
+    for (const [index, [key, link]] of toAsk.entries()) {
+      if (stop || index >= MAX_LINKS_PER_CHECK) {
+        result[key] = { type: "unknown", error: stop || `перевіряється до ${MAX_LINKS_PER_CHECK} посилань за раз` };
+        continue;
+      }
+      try {
+        result[key] = await inspectOne(client, link);
+        linkCache.set(key, { info: result[key], at: Date.now() });
+      } catch (err) {
+        const code = err.errorMessage || "";
+        // GramJS на неіснуючу назву кидає звичайну помилку "No user has ... as username".
+        if (MISSING_ERRORS.has(code) || /no user has/i.test(err.message || "")) {
+          result[key] = { type: "missing" };
+          linkCache.set(key, { info: result[key], at: Date.now() });
+        } else if (err.seconds) {
+          stop = `Telegram просить зачекати ${err.seconds} с перед новою перевіркою`;
+          result[key] = { type: "unknown", error: stop };
+        } else {
+          result[key] = { type: "unknown", error: code || err.message };
+        }
+      }
+    }
+  });
+  return result;
+}
+
+// Збережені відповіді без звернення до Telegram (для перевірки перед надсиланням).
+function cachedLinkInfo(links, keyOf) {
+  const result = {};
+  for (const link of links) {
+    const key = keyOf(link);
+    const cached = key && linkCache.get(key);
+    if (cached && Date.now() - cached.at < LINK_CACHE_MS) result[key] = cached.info;
+  }
+  return result;
+}
+
 // ---------- joining chats ----------
 
 // Invite hash from "https://t.me/+AbC", "t.me/joinchat/AbC", "tg://join?invite=AbC"
@@ -645,6 +836,7 @@ async function joinChat(account, chatRef, { source = "manual" } = {}) {
 
 // Logging in (code, QR, session import, 2FA) lives in telegramAuth.js.
 module.exports = {
+  importPost,
   getClient,
   withClient,
   pinClient,
@@ -658,5 +850,8 @@ module.exports = {
   listPosts,
   listComments,
   sendComment,
+  sendChatMessage,
+  inspectLinks,
+  cachedLinkInfo,
   joinChat,
 };

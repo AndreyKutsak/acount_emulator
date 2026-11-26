@@ -56,6 +56,14 @@ export const fetchTelegramComments = (id, chatId, postId, { limit, offsetId } = 
     .get(`${chatPath(id, chatId)}/posts/${postId}/comments`, { params: { limit, offsetId } })
     .then((res) => res.data);
 
+// Text and photos of a post, photos saved on the server -> { text, images, skippedMedia }.
+export const importTelegramPost = (id, chatId, postId) =>
+  api.post(`${chatPath(id, chatId)}/posts/${postId}/import`).then((res) => res.data);
+
+// topic: a topic name, or null to return to automatic recognition.
+export const setTelegramPostTopic = (id, chatId, postId, topic) =>
+  api.put(`${chatPath(id, chatId)}/posts/${postId}/topic`, { topic }).then((res) => res.data);
+
 export const sendTelegramComment = (id, chatId, postId, text) =>
   api.post(`${chatPath(id, chatId)}/posts/${postId}/comments`, { text }).then((res) => res.data);
 
@@ -108,6 +116,38 @@ export const fetchAutoCommentLogs = (taskId, limit = 30) =>
 
 export const clearTelegramFloodWait = (accountId) =>
   api.post(`/telegram/accounts/${accountId}/clear-flood-wait`).then((res) => res.data);
+
+// ---------- periodic messages in chats (broadcast) ----------
+
+export const fetchBroadcastStatus = () => api.get('/telegram/broadcast/status').then((res) => res.data);
+
+export const fetchBroadcastTasks = (accountId) =>
+  api.get(`/telegram/accounts/${accountId}/broadcast`).then((res) => res.data);
+
+export const createBroadcastTask = (accountId, data) =>
+  api.post(`/telegram/accounts/${accountId}/broadcast`, data).then((res) => res.data);
+
+export const updateBroadcastTask = (taskId, data) =>
+  api.put(`/telegram/broadcast/${taskId}`, data).then((res) => res.data);
+
+export const deleteBroadcastTask = (taskId) =>
+  api.delete(`/telegram/broadcast/${taskId}`).then((res) => res.data);
+
+export const runBroadcastTask = (taskId) =>
+  api.post(`/telegram/broadcast/${taskId}/run`).then((res) => res.data);
+
+export const fetchBroadcastLogs = (taskId, limit = 30) =>
+  api.get(`/telegram/broadcast/${taskId}/logs`, { params: { limit } }).then((res) => res.data);
+
+// Links in the texts and whether they fit the chat's note; no Telegram calls.
+// Resolves to { policy, policyLabel, results: [{ index, links, errors, warnings, ok }] }.
+export const validateBroadcastLinks = (messages, linkPolicy) =>
+  api.post('/telegram/broadcast/validate', { messages, linkPolicy }).then((res) => res.data);
+
+// Same, but Telegram links are looked up through the account (group, channel,
+// person, bot, or no such chat).
+export const checkBroadcastLinks = (accountId, messages, linkPolicy) =>
+  api.post(`/telegram/accounts/${accountId}/check-links`, { messages, linkPolicy }).then((res) => res.data);
 
 // ---------- auto-replies to private messages ----------
 

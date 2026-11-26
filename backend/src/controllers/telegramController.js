@@ -1,6 +1,9 @@
 const TelegramAccount = require("../models/TelegramAccount");
 const { encrypt } = require("../services/cryptoService");
 const telegramService = require("../services/telegramService");
+const TelegramCommentTopic = require("../models/TelegramCommentTopic");
+const TelegramPostTopic = require("../models/TelegramPostTopic");
+const { classifyPost } = require("../services/commentTopics");
 const telegramAuth = require("../services/telegramAuth");
 const { authLog, readAuthLog, describeError } = require("../services/telegramAuthLog");
 
@@ -330,13 +333,56 @@ exports.getChat = telegramAction("Loading the chat", async (account, req, res) =
   res.json(await telegramService.getChat(account, req.params.chatId));
 });
 
+// Every post gets `topic`: { name, manual, avoid } - the type set by hand, else the
+// one recognised by keywords, else null.
 exports.listPosts = telegramAction("Loading posts", async (account, req, res) => {
-  res.json(
-    await telegramService.listPosts(account, req.params.chatId, {
-      limit: parseLimit(req.query.limit, 20),
-      offsetId: parseOffsetId(req.query.offsetId),
-    }),
-  );
+  const page = await telegramService.listPosts(account, req.params.chatId, {
+    limit: parseLimit(req.query.limit, 20),
+    offsetId: parseOffsetId(req.query.offsetId),
+  });
+  const chatId = String(req.params.chatId);
+  const [topics, manual] = await Promise.all([
+    TelegramCommentTopic.find({ enabled: true }).sort({ order: 1, name: 1 }).lean(),
+    TelegramPostTopic.find({ chatId, postId: { $in: page.items.map((p) => p.id) } }).lean(),
+  ]);
+  const manualById = new Map(manual.map((row) => [row.postId, row.topic]));
+  for (const post of page.items) {
+    const chosen = manualById.get(post.id);
+    const picked = chosen && topics.find((t) => t.name === chosen);
+    if (picked) {
+      post.topic = { name: picked.name, manual: true, avoid: Boolean(picked.avoid) };
+      continue;
+    }
+    const match = classifyPost(post.text, topics);
+    post.topic = match
+      ? { name: (match.avoid || match.topic).name, manual: false, avoid: Boolean(match.avoid) }
+      : null;
+  }
+  res.json(page);
+});
+
+// PUT { topic: "Назва" | null }: set the post's type by hand, or null to go back
+// to automatic recognition.
+exports.setPostTopic = telegramAction("Saving the post type", async (account, req, res) => {
+  const postId = parsePostId(req.params.postId);
+  if (!postId) return res.status(400).json({ message: "postId must be a number" });
+  const chatId = String(req.params.chatId);
+  const name = req.body?.topic ? String(req.body.topic).trim() : "";
+  if (!name) {
+    await TelegramPostTopic.deleteOne({ chatId, postId });
+    return res.json({ topic: null });
+  }
+  if (!(await TelegramCommentTopic.exists({ name }))) {
+    return res.status(400).json({ message: "Такого типу поста немає" });
+  }
+  await TelegramPostTopic.findOneAndUpdate({ chatId, postId }, { topic: name }, { upsert: true });
+  res.json({ topic: name });
+});
+
+exports.importPost = telegramAction("Importing the post", async (account, req, res) => {
+  const postId = parsePostId(req.params.postId);
+  if (!postId) return res.status(400).json({ message: "postId must be a number" });
+  res.json(await telegramService.importPost(account, req.params.chatId, postId));
 });
 
 exports.listComments = telegramAction(
