@@ -9,3 +9,14 @@ backend/screenshots/
 backend/storage/
 backend/uploads/auth-debug/
 backend/uploads/posts/
+
+# Приватна інструкція адміністратора (механізм) - не поширювати
+tools/remote-config/README.md
+
+# Кеш Python, артефакти браузерних перевірок Playwright MCP
+__pycache__/
+*.pyc
+.playwright-mcp/
+
+# Профілі маскування телефонів - локальні дані цього ПК (переносяться вручну, див. DEPLOY.md)
+automation/device_profiles.json
