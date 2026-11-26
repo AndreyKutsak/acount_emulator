@@ -55,6 +55,7 @@ exports.createPost = async (req, res, next) => {
       text,
       images: images || [],
       jobTemplate: useTemplate,
+      postType: String(req.body.postType || '').trim(),
       scheduledAt: scheduledAt || null,
       accounts: accountIds.map((id) => ({ account: id })),
     });
@@ -80,6 +81,7 @@ exports.updatePost = async (req, res, next) => {
     if (!validation.ok) return rejectInvalid(res, validation);
     const update = { text, images, scheduledAt };
     if (typeof req.body.jobTemplate === 'boolean') update.jobTemplate = req.body.jobTemplate;
+    if (req.body.postType !== undefined) update.postType = String(req.body.postType || '').trim();
     const post = await Post.findByIdAndUpdate(
       req.params.id,
       update,

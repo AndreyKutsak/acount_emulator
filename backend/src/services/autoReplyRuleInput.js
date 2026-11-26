@@ -22,6 +22,7 @@ function applyRule(rule, body = {}) {
   if (body.matchType !== undefined) rule.matchType = body.matchType;
   if (body.matchMode !== undefined) rule.matchMode = body.matchMode;
   if (body.keywords !== undefined) rule.keywords = cleanList(body.keywords);
+  if (body.postTypes !== undefined) rule.postTypes = cleanList(body.postTypes);
   if (body.isFallback !== undefined) rule.isFallback = Boolean(body.isFallback);
   if (body.replies !== undefined) {
     // Replies may span several lines, so they are never split on new lines here.
