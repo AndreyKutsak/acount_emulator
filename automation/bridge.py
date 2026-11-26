@@ -31,7 +31,7 @@ Android automation bridge — HTTP API поверх uiautomator2.
     POST /workflow/play {name, vars, watch_seconds} — відтворити (паузи 0.5-3 с, випадкові
                                         точки тапів у межах елемента) + правила «елемент → дія»
                                         (див. workflow.py: вставка даних, set_status, add_account)
-    POST /agent/run {goal, steps?, model?} — AI-агент (mobile-use + Ollama) виконує завдання природною мовою
+    POST /agent/run {goal, steps?, model?} — AI-агент (GELab-Zero через Ollama) виконує завдання природною мовою
     GET  /agent/status, POST /agent/stop   — журнал і зупинка агента
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
@@ -54,7 +54,7 @@ from pydantic import BaseModel
 
 import flows  # готові поведінки (threads_post, ...)
 import workflow  # запис/відтворення дій і правила «з'явився елемент -> дія»
-import agent_runner  # mobile-use + Ollama (окремий venv, фоновий підпроцес)
+import agent_runner  # AI-агент (GELab-Zero через Ollama), фоновий підпроцес
 import device_profile  # профіль маскування пристрою (Шар A/Б)
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
@@ -667,18 +667,22 @@ def workflow_play(body: PlayBody) -> dict[str, Any]:
              len(wf.get("steps", [])), len(wf.get("rules", [])))
     return _run_behavior("workflow_play", d, workflow.play, wf, body.vars, body.watch_seconds)
 
-# ------------------------------- AI-агент (mobile-use поверх Ollama) ----
+# ------------------------------- AI-агент (GELab-Zero через Ollama) ----
 class AgentRunBody(BaseModel):
     goal: str
     steps: int = 10               # максимум кроків агента (1-60)
-    model: Optional[str] = None   # візуальна модель Ollama; інакше MOBILEUSE_MODEL / qwen2.5vl:3b
+    model: Optional[str] = None   # модель Ollama; інакше UI_AGENT_MODEL / MOBILEUSE_MODEL
+    mode: str = "ui"              # ui - лише розмітка екрана; vision - скриншоти (mobile_agent.py)
+    data: Optional[dict[str, Any]] = None   # дані для полів за плейсхолдерами (лише mode=ui)
+    finish_after_fill: bool = False         # завершити, щойно всі дані вписані й перевірені
+    apps: Optional[list[str]] = None        # пакети, у які дозволено вводити текст (mode=ui)
     serial: Optional[str] = None
 
 
 @app.post("/agent/run")
 def agent_run(body: AgentRunBody) -> dict[str, Any]:
     """Запустити агента у фоні. Пристрій зайнятий, доки агент працює (як і для поведінок)."""
-    missing = agent_runner.available()
+    missing = agent_runner.available(body.mode)
     if missing:
         raise HTTPException(503, missing)
     if not body.goal.strip():
@@ -689,10 +693,15 @@ def agent_run(body: AgentRunBody) -> dict[str, Any]:
     if not lk.acquire(blocking=False):
         raise HTTPException(409, f"device {d.serial} is busy with another behavior")
     try:
-        job = agent_runner.start(d.serial, body.goal, body.steps, body.model, on_done=lk.release)
+        job = agent_runner.start(d.serial, body.goal, body.steps, body.model, on_done=lk.release,
+                                 mode=body.mode, data=body.data, apps=body.apps,
+                                 finish_after_fill=body.finish_after_fill)
     except RuntimeError as exc:
         lk.release()
         raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        lk.release()
+        raise HTTPException(400, str(exc))
     except Exception as exc:  # noqa: BLE001
         lk.release()
         log.exception("agent_run failed to start")

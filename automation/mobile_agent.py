@@ -7,8 +7,11 @@ mobile-use (MadeAgents) поверх локального Ollama.
 
 Налаштування (змінні середовища):
     OLLAMA_URL=http://127.0.0.1:11434/v1   OpenAI-сумісний ендпоінт Ollama
-    MOBILEUSE_MODEL=qwen2.5vl:3b           ВІЗУАЛЬНА модель (ollama list); 3B - слабка, краще qwen2.5vl:7b+
+    MOBILEUSE_MODEL=<GELab-Zero-4B>         ВІЗУАЛЬНА модель (ollama list); за замовчуванням GELab (ui_agent.GELAB_MODEL)
     ANDROID_SERIAL=emulator-5554           який пристрій (adb devices)
+
+GELab-Zero: якщо в назві моделі є "gelab" (напр. hf.co/bartowski/stepfun-ai_GELab-Zero-4B-preview-GGUF:Q4_K_M),
+замість Qwen-агента mobile-use працює gelab_agent.py - рідний промпт і формат дій цієї моделі.
 
 УВАГА: агент сам обирає дії на телефоні. Не запускайте його, поки міст виконує
 сценарій на тому ж пристрої, і спершу пробуйте на тестовому акаунті/емуляторі.
@@ -27,7 +30,8 @@ from mobile_use import Environment, VLMWrapper
 from mobile_use.logger import setup_logger
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/v1")
-MODEL = os.environ.get("MOBILEUSE_MODEL", "qwen2.5vl:3b")
+GELAB_MODEL = "hf.co/bartowski/stepfun-ai_GELab-Zero-4B-preview-GGUF:Q4_K_M"   # як ui_agent.GELAB_MODEL
+MODEL = os.environ.get("MOBILEUSE_MODEL") or GELAB_MODEL
 SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
 
 
@@ -61,7 +65,10 @@ def run(goal: str, steps: int) -> int:
     setup_logger(name="mobile_use")
     logging.getLogger("mobile_use").info("goal=%r model=%s serial=%s", goal, MODEL, SERIAL)
     env = Environment(serial_no=SERIAL)
-    agent = mobile_use.Agent.from_params(dict(type="Qwen", env=env, vlm=make_vlm(), max_steps=steps))
+    if "gelab" in MODEL.lower():
+        import gelab_agent
+        return gelab_agent.run(env, goal, steps, MODEL)
+    agent =mobile_use.Agent.from_params(dict(type="Qwen", env=env, vlm=make_vlm(), max_steps=steps))
     # agent.run() у mobile-use 0.3.0 зламаний (передає iter_run невідомий stream=False),
     # тому ітеруємо iter_run самі й друкуємо кожен крок для журналу панелі.
     seen = set()

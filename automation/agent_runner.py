@@ -1,5 +1,5 @@
 """
-Фоновий запуск mobile_agent.py (mobile-use + Ollama) з моста.
+Фоновий запуск AI-агента з моста: ui_agent.py (розмітка) або mobile_agent.py (скриншоти); модель за замовчуванням GELab-Zero-4B.
 
 Агент працює в ОКРЕМОМУ venv (.venv-mobileuse) як підпроцес: завдання триває
 хвилини, тож міст не блокується, а вивід агента збирається в журнал, який панель
@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +21,13 @@ from typing import Any, Callable, Optional
 HERE = Path(__file__).parent
 SCRIPT = HERE / "mobile_agent.py"
 VENV_PY = HERE / ".venv-mobileuse" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+# Режими агента: (python, скрипт, змінна з назвою моделі).
+#   ui     - лише розмітка екрана (ui_agent.py, venv моста, будь-яка текстова модель)
+#   vision - скриншоти (mobile_agent.py: GELab-адаптер або mobile-use, окремий .venv-mobileuse)
+MODES = {
+    "ui": (Path(sys.executable), HERE / "ui_agent.py", "UI_AGENT_MODEL"),
+    "vision": (VENV_PY, SCRIPT, "MOBILEUSE_MODEL"),
+}
 LOG_LINES = 300
 
 _lock = threading.Lock()
@@ -27,8 +35,8 @@ _jobs: dict[str, "Job"] = {}          # serial -> останній/поточн�
 
 
 class Job:
-    def __init__(self, serial: str, goal: str, steps: int, model: Optional[str]) -> None:
-        self.serial, self.goal, self.steps, self.model = serial, goal, steps, model
+    def __init__(self, serial: str, goal: str, steps: int, model: Optional[str], mode: str = "ui") -> None:
+        self.serial, self.goal, self.steps, self.model, self.mode = serial, goal, steps, model, mode
         self.started = time.time()
         self.finished: Optional[float] = None
         self.returncode: Optional[int] = None
@@ -42,7 +50,7 @@ class Job:
 
     def view(self, tail: int = 80) -> dict[str, Any]:
         return {
-            "serial": self.serial, "goal": self.goal, "steps": self.steps, "model": self.model,
+            "serial": self.serial, "goal": self.goal, "steps": self.steps, "model": self.model, "mode": self.mode,
             "running": self.running, "returncode": self.returncode, "stopped": self.stopped,
             "started": self.started, "finished": self.finished,
             "elapsed": round((self.finished or time.time()) - self.started, 1),
@@ -50,9 +58,14 @@ class Job:
         }
 
 
-def available() -> Optional[str]:
+def available(mode: str = "ui") -> Optional[str]:
     """None, якщо все готове; інакше — що саме відсутнє."""
-    if not VENV_PY.exists():
+    if mode not in MODES:
+        return f"невідомий режим {mode!r} (ui або vision)"
+    py, script, _ = MODES[mode]
+    if mode == "ui":
+        return None if script.exists() else f"не знайдено {script.name}"
+    if not py.exists():
         return ("не знайдено .venv-mobileuse: python -m venv .venv-mobileuse && "
                 ".venv-mobileuse\\Scripts\\pip install -r requirements-mobileuse.txt")
     if not SCRIPT.exists():
@@ -61,17 +74,29 @@ def available() -> Optional[str]:
 
 
 def start(serial: str, goal: str, steps: int, model: Optional[str] = None,
-          on_done: Optional[Callable[[], None]] = None, cmd: Optional[list[str]] = None) -> Job:
+          on_done: Optional[Callable[[], None]] = None, cmd: Optional[list[str]] = None,
+          mode: str = "ui", data: Optional[dict[str, Any]] = None,
+          apps: Optional[list[str]] = None, finish_after_fill: bool = False) -> Job:
     """Запустити агента. `cmd` — лише для тестів. on_done викликається, коли процес завершився."""
     goal = (goal or "").strip()
     if not goal:
         raise ValueError("goal обов'язковий")
+    if mode not in MODES:
+        raise ValueError(f"невідомий режим {mode!r} (ui або vision)")
     steps = max(1, min(int(steps), 60))
-    job = Job(serial, goal, steps, model)
+    job = Job(serial, goal, steps, model, mode)
+    py, script, model_var = MODES[mode]
     env = {**os.environ, "ANDROID_SERIAL": serial, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     if model:
-        env["MOBILEUSE_MODEL"] = model
-    argv = cmd or [str(VENV_PY), "-u", str(SCRIPT), goal, "--steps", str(steps)]
+        env[model_var] = model
+    if finish_after_fill and mode == "ui":
+        env["UI_AGENT_FINISH_AFTER_FILL"] = "1"
+    if apps and mode == "ui":
+        env["UI_AGENT_APPS"] = ",".join(apps)
+    if data and mode == "ui":
+        # дані (в т.ч. паролі) йдуть через середовище, а не аргументи: їх не видно в списку процесів і журналі
+        env["UI_AGENT_DATA"] = json.dumps(data, ensure_ascii=False)
+    argv = cmd or [str(py), "-u", str(script), goal, "--steps", str(steps)]
     with _lock:
         prev = _jobs.get(serial)
         if prev and prev.running:

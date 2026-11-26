@@ -253,6 +253,15 @@ def _attach_media(d: u2.Device, count: int, timeout: float, step) -> None:
         thumbs = _gallery_thumbs(d)
     if len(thumbs) < count:
         raise RuntimeError(f"у галереї {len(thumbs)} фото, а потрібно {count}")
+    # Чернетка з минулого обірваного запуску приходить з уже вибраними фото:
+    # знімаємо їх, інакше вибраних буде більше, ніж у пості.
+    stale = [n for n in thumbs if GALLERY_SELECTED_RE.match(n.get("content-desc", ""))]
+    for node in stale:
+        _tap(d, node)
+        time.sleep(0.6)
+    if stale:
+        step("deselected %d photo(s) left from a draft", len(stale))
+        thumbs = _gallery_thumbs(d)
     for node in reversed(thumbs[:count]):
         _tap(d, node)
         time.sleep(random.uniform(0.6, 1.2))
@@ -264,6 +273,11 @@ def _attach_media(d: u2.Device, count: int, timeout: float, step) -> None:
         raise RuntimeError("кнопку «Готово» в галереї не знайдено")
     _tap(d, done)
     if not _wait(d, timeout=timeout, resource_id="new_thread_screen_composer"):
+        if _find(d, resource_id=GALLERY_ITEM_ID):
+            # Галерея лишилась відкритою: Threads не прийняв вибране фото
+            # (найчастіше занадто широке, ширше за 1.91:1).
+            raise RuntimeError("Threads не прийняв фото: після «Готово» галерея не закрилась "
+                               "(перевірте пропорції фото)")
         raise RuntimeError("після вибору фото композер не повернувся")
     time.sleep(1.5)
     attached = 0
@@ -350,7 +364,13 @@ def threads_post(d: u2.Device, text: str, publish: bool = True, timeout: float =
     step("composer opened")
     time.sleep(1.0)                      # дати клавіатурі піднятись
     if media:
-        _attach_media(d, len(media), timeout, step)
+        try:
+            _attach_media(d, len(media), timeout, step)
+        except Exception:
+            # Наступна спроба заллє фото знову; старі копії в галереї лише
+            # зсувають «останні N» плиток.
+            _remove_device_files(d, media)
+            raise
         # Після галереї фокус у полі не гарантований: ставимо його тапом.
         field = _wait(d, timeout=timeout, resource_id="new_thread_screen_composer")
         if field:
@@ -654,6 +674,7 @@ def _dm_rows(xml: str, folder: str) -> list[dict[str, Any]]:
         out.append({
             "folder": folder, "username": username, "preview": preview.strip(),
             "unread": unread, "center": ((rx1 + rx2) // 2, (ry1 + ry2) // 2),
+            "bounds": (rx1, ry1, rx2, ry2),
         })
     return out
 
@@ -674,7 +695,6 @@ def _dm_collect_rows(d: u2.Device, folder: str) -> list[dict[str, Any]]:
     return list(found.values())
 
 
-            "bounds": (rx1, ry1, rx2, ry2),
 def _dm_scroll_top(d: u2.Device) -> None:
     for _ in range(3):
         d.swipe_ext("down", scale=0.7)
@@ -926,6 +946,7 @@ def _comment_rows(xml: str) -> list[dict[str, Any]]:
             "age_minutes": parse_age_minutes(header[len(author):]),
             "reply_count": int(count.group(1)) if count else 0,
             "reply_center": _center(reply_btn.attrib["bounds"]),
+            "reply_bounds": reply_btn.attrib["bounds"],
             "full": (box[3] - box[1]) >= full * 0.6,
         })
     return out
@@ -946,7 +967,6 @@ def _open_conversations(d: u2.Device, timeout: float, step) -> None:
             raise RuntimeError(f"вкладку «Дії» не знайдено ({ACTIVITY_TAB_ID})")
         d.swipe_ext("down", scale=0.3)   # повернути сховану нижню панель
         time.sleep(1.0)
-            "reply_bounds": reply_btn.attrib["bounds"],
         _tap(d, _find(d, resource_id=ACTIVITY_TAB_ID) or tab)
         if _wait(d, timeout=6, text=ACTIVITY_TITLE_TEXTS):
             break

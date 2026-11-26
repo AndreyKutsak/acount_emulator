@@ -145,16 +145,24 @@
       <pre id="playOut" class="muted" style="white-space:pre-wrap;font-size:12px;margin:8px 0 0"></pre>
     </div>
 
-    <!-- AI-АГЕНТ (mobile-use + Ollama): /agent/* -->
+    <!-- AI-АГЕНТ (GELab-Zero через Ollama): /agent/* -->
     <div class="card">
       <h2>AI-агент (завдання природною мовою)</h2>
       <textarea id="agGoal" rows="2" spellcheck="false" placeholder="Напр.: Відкрий Налаштування і вимкни Wi-Fi"></textarea>
       <div class="grid" style="margin-top:8px">
         <label class="chk">кроків <input id="agSteps" type="number" value="10" min="1" max="60" style="width:64px"></label>
-        <input id="agModel" placeholder="модель Ollama (порожньо = за замовч.)" style="max-width:260px">
+        <select id="agMode" title="Як агент бачить екран">
+          <option value="ui" selected>Розмітка · GELab (~7 с/крок, з перевірками)</option>
+          <option value="vision">Скриншоти · GELab (~30 с/крок)</option>
+        </select>
+        <input id="agModel" placeholder="модель Ollama (порожньо = GELab-Zero)" style="max-width:260px">
         <button class="primary" id="agRun">▶ Запустити агента</button>
         <button id="agStop">⏹ Стоп</button>
       </div>
+      <div class="muted" style="font-size:12px;margin-top:8px">Дані для полів (JSON, необов'язково): агент сам знаходить порожні поля за плейсхолдером і вписує дані з перевіркою. Ключі: first_name, last_name, full_name, username, email, phone, password, birth_date або будь-які свої (збіг із підказкою поля).</div>
+      <input id="agApp" placeholder="пакет застосунку для вводу, напр. com.instagram.barcelona (порожньо = перший застосунок, де агент щось вводить)" style="width:100%;margin-top:8px">
+      <label class="chk" style="margin-top:6px"><input type="checkbox" id="agFinish"> завершити, щойно всі дані вписані й перевірені (форми без кнопки відправки)</label>
+      <textarea id="agData" rows="3" spellcheck="false" placeholder='{"first_name":"Alex","last_name":"Morgan","email":"test@example.com","password":"…"}'></textarea>
       <div class="muted" id="agState" style="font-size:12px;margin-top:8px">—</div>
       <pre id="agLog" class="muted" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;margin:6px 0 0"></pre>
       <div class="muted" style="font-size:12px;margin-top:6px">Агент сам обирає дії на екрані: пробуйте на емуляторі/тестовому акаунті. Поки він працює, пристрій зайнятий для інших сценаріїв.</div>
@@ -347,14 +355,14 @@ $('playBtn').onclick = async ()=>{
   btn.disabled = false; refresh();
 };
 
-// ---- AI-агент (mobile-use + Ollama) ----
+// ---- AI-агент (GELab-Zero через Ollama) ----
 let agTimer = null;
 function agRender(st){
   const running = !!st.running;
   $('agRun').disabled = running;
   let t;
   if(st.idle) t = st.ready ? 'агент не запускався' : ('недоступний: ' + (st.hint || ''));
-  else if(running) t = `працює ${st.elapsed} с · до ${st.steps} кроків · «${st.goal}»`;
+  else if(running) t = `працює ${st.elapsed} с · ${st.mode === 'vision' ? 'скриншоти' : 'розмітка'} · ${st.model && !/gelab/i.test(st.model) ? st.model : 'GELab'} · до ${st.steps} кроків · «${st.goal}»`;
   else t = (st.stopped ? 'зупинено' : (st.returncode === 0 ? '✔ завершено' : '✖ помилка (код ' + st.returncode + ')'))
         + ` · ${st.elapsed} с · «${st.goal}»`;
   $('agState').textContent = t;
@@ -370,8 +378,14 @@ async function agPoll(){
 $('agRun').onclick = async ()=>{
   const goal = $('agGoal').value.trim();
   if(!goal) return toast('опишіть завдання', true);
+  let data = null;
+  const rawData = $('agData').value.trim();
+  if(rawData){ try{ data = JSON.parse(rawData); }catch{ return toast('дані: некоректний JSON', true); } }
+  // порожнє поле моделі = GELab-Zero в обох режимах (за замовчуванням у ui_agent.py і mobile_agent.py)
   try{
-    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value.trim()||null});
+    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value.trim()||null,
+                                                mode:$('agMode').value, data, finish_after_fill: $('agFinish').checked,
+                                                apps: $('agApp').value.split(',').map(x=>x.trim()).filter(Boolean)});
     agRender(st); toast('агента запущено');
   }catch(err){ toast(err.message,true); }
 };
