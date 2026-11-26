@@ -13,6 +13,7 @@ import DashboardPage from "./pages/DashboardPage";
 import AndroidPage from "./pages/AndroidPage";
 import HelpPage from "./pages/HelpPage";
 import ProfilesPage from "./pages/ProfilesPage";
+import { RuntimeBanner, RuntimeFooter } from "./components/RuntimeGate";
 
 function ItemsPage() {
   const [items, setItems] = useState([]);
@@ -191,8 +192,10 @@ export default function App() {
             </div>
           ))}
         </nav>
+        <RuntimeFooter />
       </aside>
       <main className="main">
+        <RuntimeBanner />
         <Active />
       </main>
       <nav className="bottom-nav" aria-label="Швидкі розділи">

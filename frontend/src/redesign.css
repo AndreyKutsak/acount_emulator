@@ -1140,3 +1140,154 @@ a.btn {
 }
 .post-kind-short { color: #2563eb; }
 .post-kind-free { color: #6b7280; }
+
+/* --- Конфігурація застосунку: екран активації, смуга про кінець терміну, низ панелі --- */
+.rc-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--bg);
+}
+
+.rc-panel {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px 28px 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.rc-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.rc-brand .brand-mark {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.rc-brand .brand-tag {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.rc-heading h1 {
+  margin: 4px 0 4px;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.rc-heading p {
+  margin: 0;
+}
+
+/* Смуга стану - як на картках програми: колір каже, що сталося. */
+.rc-state {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.rc-state.is-warning {
+  border-left-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.rc-state strong {
+  font-weight: 650;
+}
+
+.rc-state span {
+  color: var(--text-muted);
+}
+
+.rc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.rc-field input {
+  width: 100%;
+  font-size: 16px; /* без автозбільшення на iPhone */
+}
+
+.rc-submit {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+  text-align: center;
+}
+
+.rc-device {
+  margin: 4px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rc-device code {
+  font-size: 12px;
+  user-select: all;
+}
+
+.rc-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-left: 4px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  font-size: 14px;
+}
+
+.rc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 12px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.rc-footer-login {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .rc-screen {
+    place-items: start center;
+    padding-top: 40px;
+  }
+
+  .rc-panel {
+    padding: 22px 18px 18px;
+  }
+}
