@@ -219,3 +219,8 @@ export const deleteCommentTopic = (topicId, withTemplates = false) =>
 // Which topic a post text gets and a sample comment for it; nothing is sent.
 export const classifyPostText = (text, language) =>
   api.post('/telegram/topics/classify', { text, language }).then((res) => res.data);
+
+// What the account did by itself: private messages to people who replied to it
+// in groups (kind group_dm) and channel joins from links (kind join).
+export const fetchInboxActions = (accountId, params = {}) =>
+  api.get(`/telegram/accounts/${accountId}/inbox-actions`, { params }).then((res) => res.data);

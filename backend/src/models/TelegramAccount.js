@@ -131,6 +131,44 @@ const telegramAccountSchema = new mongoose.Schema(
       // On start-up, unread chats younger than this are picked up too (0 = off).
       catchUpHours: { type: Number, default: 12, min: 0, max: 168 },
     },
+    // Someone answered the account's message in a group (a reply to it): write to
+    // that person in private. See services/telegramAutoReply.js.
+    groupReplyDm: {
+      enabled: { type: Boolean, default: false },
+      // One of these is sent. Spintax {a|b}, {name} and {привітання} work;
+      // a line "---" splits the text into several messages.
+      messages: { type: [String], default: [] },
+      // Pause between the reply in the group and the private message.
+      delayMinSec: { type: Number, default: 30, min: 0, max: 3600 },
+      delayMaxSec: { type: Number, default: 120, min: 0, max: 3600 },
+      // Write to the same person again only after this many days (0 = never).
+      repeatAfterDays: { type: Number, default: 0, min: 0, max: 365 },
+      maxPerDay: { type: Number, default: 30, min: 1, max: 500 },
+      // Skip people who already have a private chat with the account.
+      skipExistingChats: { type: Boolean, default: true },
+    },
+    // Join Telegram channels whose links people send to the account.
+    autoJoin: {
+      enabled: { type: Boolean, default: false },
+      // Where the links are taken from: private messages, replies in groups.
+      fromPrivate: { type: Boolean, default: true },
+      fromGroupReplies: { type: Boolean, default: true },
+      // Groups too, not only channels.
+      includeGroups: { type: Boolean, default: false },
+      maxPerDay: { type: Number, default: 20, min: 1, max: 200 },
+      // Pause between two joins.
+      gapMinSec: { type: Number, default: 60, min: 10, max: 3600 },
+      gapMaxSec: { type: Number, default: 180, min: 10, max: 3600 },
+      // Links per message beyond this are ignored.
+      maxLinksPerMessage: { type: Number, default: 3, min: 1, max: 10 },
+      // Every link of a message leads to a channel the account was already in:
+      // this is the answer instead of the usual one (private reply or private
+      // message to a group replier). Empty = answer as usual.
+      alreadyText: { type: String, default: "Уже подписана", maxlength: 4000 },
+      // Leave a channel joined here this many days after joining (0 = stay).
+      // Channels the account was in before are never left.
+      leaveAfterDays: { type: Number, default: 2, min: 0, max: 365 },
+    },
     notes: { type: String, default: "" },
   },
   { timestamps: true },

@@ -44,6 +44,12 @@ test("наступне надсилання через інтервал, з ро
   assert.deepEqual(computeNextRun(jittered, kyiv(26, 10), 1, () => 0.999999), kyiv(26, 13, 20));
 });
 
+test("інтервал 15 хв: наступне через 15 хв ± зсув", () => {
+  const short = schedule({ intervalMinutes: 15, jitterMinutes: 5, maxPerDay: 40 });
+  assert.deepEqual(computeNextRun(short, kyiv(26, 10), 3, half), kyiv(26, 10, 15));
+  assert.deepEqual(computeNextRun(short, kyiv(26, 10), 3, zero), kyiv(26, 10, 10));
+});
+
 test("інтервал, що виходить за робочий день, переноситься на ранок", () => {
   assert.deepEqual(computeNextRun(schedule(), kyiv(26, 19), 1, half), kyiv(27, 9, 0));
 });

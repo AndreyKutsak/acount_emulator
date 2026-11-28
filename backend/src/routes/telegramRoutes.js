@@ -130,5 +130,6 @@ router
   .put(reply.updateSettings);
 router.get("/accounts/:id/auto-reply/logs", reply.logs);
 router.get("/accounts/:id/auto-reply/stats", reply.stats);
+router.get("/accounts/:id/inbox-actions", reply.inboxActions);
 
 module.exports = router;

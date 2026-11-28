@@ -87,18 +87,33 @@ function formatTime(date) {
     : d.toLocaleString('uk-UA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
-// Скільки реально вийде за день: інтервал у межах робочого вікна, але не більше ліміту.
-function perDayEstimate(schedule) {
+// Найменший інтервал, як і на сервері: частіше - вже флуд, який Telegram карає.
+const MIN_INTERVAL = 5;
+const INTERVAL_PRESETS = [10, 15, 20, 30, 45, 60, 120, 180, 360];
+
+function maxJitterFor(intervalMinutes) {
+  return Math.min(720, Math.floor((Number(intervalMinutes) || 0) / 2));
+}
+
+// Скільки надсилань уміщує робоче вікно при такому інтервалі (без ліміту на добу).
+function windowFit(schedule) {
   const from = toMinutes(schedule.activeFrom);
   const to = toMinutes(schedule.activeTo);
   const interval = Number(schedule.intervalMinutes);
-  if (from === null || to === null || to <= from || !interval) return null;
-  return Math.min(Number(schedule.maxPerDay) || 0, Math.floor((to - from) / interval) + 1);
+  if (from === null || to === null || to <= from || !interval) return 0;
+  return Math.floor((to - from) / interval) + 1;
+}
+
+// Скільки реально вийде за день: інтервал у межах робочого вікна, але не більше ліміту.
+function perDayEstimate(schedule) {
+  const fit = windowFit(schedule);
+  if (!fit) return null;
+  return Math.min(Number(schedule.maxPerDay) || 0, fit);
 }
 
 function defaultForm(chat) {
   return {
-    chatId: chat?.id || '',
+    chatIds: chat ? [chat.id] : [],
     linkPolicy: 'telegram',
     messages: [''],
     enabled: true,
@@ -117,7 +132,7 @@ function defaultForm(chat) {
 
 function formFromTask(task) {
   return {
-    chatId: task.chatId,
+    chatIds: [task.chatId],
     linkPolicy: task.linkPolicy,
     messages: task.messages.length ? task.messages : [''],
     enabled: task.enabled,
@@ -142,35 +157,91 @@ function NumberField({ label, value, onChange, min, max, hint }) {
   );
 }
 
-function ChatSelect({ chats, value, onChange, presetChat }) {
-  if (chats === null) {
-    return (
-      <select disabled>
-        <option>Завантаження чатів...</option>
-      </select>
-    );
-  }
+const MAX_CHATS = 50;
+
+// Чому чат не можна обрати, або '' - можна.
+function chatBlock(chat, taken) {
+  if (chat.canWrite === false) return chat.writeBlock || 'писати не можна';
+  if (taken.has(chat.id)) return 'розсилка вже є';
+  return '';
+}
+
+// Кілька груп і каналів галочками: пошук, «обрати всі знайдені», недоступні чати
+// видно внизу з причиною.
+function ChatPicker({ chats, selected, onChange, presetChat, takenIds }) {
+  const [query, setQuery] = useState('');
+  if (chats === null) return <p className="muted">Завантаження чатів...</p>;
+
   const list = presetChat && !chats.some((c) => c.id === presetChat.id) ? [presetChat, ...chats] : chats;
-  const writable = list.filter((c) => c.canWrite !== false);
-  const readOnly = list.filter((c) => c.canWrite === false);
-  const option = (c) => (
-    <option key={c.id} value={c.id} disabled={c.canWrite === false}>
-      {c.title}
-      {c.username ? ` (@${c.username})` : ''}, {TYPE_LABELS[c.type] || c.type}
-      {c.canWrite === false ? `: ${c.writeBlock}` : ''}
-    </option>
+  const q = query.trim().toLowerCase();
+  const visible = list.filter(
+    (c) => !q || c.title.toLowerCase().includes(q) || (c.username || '').toLowerCase().includes(q)
   );
+  const available = visible.filter((c) => !chatBlock(c, takenIds));
+  const blocked = visible.filter((c) => chatBlock(c, takenIds));
+  const allVisibleSelected = available.length > 0 && available.every((c) => selected.includes(c.id));
+
+  const toggle = (id) =>
+    onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id].slice(0, MAX_CHATS));
+  const toggleVisible = () =>
+    onChange(
+      allVisibleSelected
+        ? selected.filter((id) => !available.some((c) => c.id === id))
+        : [...new Set([...selected, ...available.map((c) => c.id)])].slice(0, MAX_CHATS)
+    );
+
+  const row = (c) => {
+    const block = chatBlock(c, takenIds);
+    return (
+      <label key={c.id} className={`chat-picker-item${block ? ' is-blocked' : ''}`}>
+        <input type="checkbox" checked={selected.includes(c.id)} disabled={Boolean(block)} onChange={() => toggle(c.id)} />
+        <span>
+          <span className="chat-picker-title">{c.title}</span>
+          <span className="muted">
+            {TYPE_LABELS[c.type] || c.type}
+            {c.username ? `, @${c.username}` : ''}
+            {c.membersCount ? `, учасників: ${c.membersCount}` : ''}
+            {block ? `. ${block[0].toUpperCase()}${block.slice(1)}` : ''}
+          </span>
+        </span>
+      </label>
+    );
+  };
+
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)} required>
-      <option value="">Оберіть групу або канал</option>
-      {writable.length > 0 && <optgroup label="Можна писати">{writable.map(option)}</optgroup>}
-      {readOnly.length > 0 && <optgroup label="Лише читання">{readOnly.map(option)}</optgroup>}
-    </select>
+    <div className="chat-picker">
+      <div className="chat-picker-tools">
+        <input
+          type="search"
+          placeholder="Пошук за назвою або @username"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Пошук чату"
+        />
+        <button type="button" className="btn btn-sm" onClick={toggleVisible} disabled={!available.length}>
+          {allVisibleSelected ? 'Зняти всі' : q ? 'Обрати знайдені' : 'Обрати всі'}
+        </button>
+      </div>
+      <div className="chat-picker-list" role="group" aria-label="Групи й канали">
+        {available.map(row)}
+        {blocked.length > 0 && <div className="chat-picker-divider">Не можна обрати</div>}
+        {blocked.map(row)}
+        {!visible.length && <p className="muted" style={{ margin: 8 }}>Чатів не знайдено</p>}
+      </div>
+      <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+        Обрано: {selected.length}
+        {selected.length >= MAX_CHATS ? ` (більше ${MAX_CHATS} за раз не можна)` : ''}. Кожен чат отримає свою
+        розсилку з цим текстом і розкладом, її можна буде змінити чи вимкнути окремо.
+      </p>
+    </div>
   );
 }
 
-function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
-  const [form, setForm] = useState(task ? formFromTask(task) : defaultForm(presetChat));
+function BroadcastForm({ account, task, presetChat, takenIds, onClose, onSaved }) {
+  const [form, setForm] = useState(() =>
+    // Чат із кнопки «Розсилка» обраний одразу, якщо розсилки в нього ще немає.
+    task ? formFromTask(task) : defaultForm(presetChat && !takenIds?.has(presetChat.id) ? presetChat : null)
+  );
   const [chats, setChats] = useState(task ? [] : null);
   const [quotas, setQuotas] = useState(null);
   const [checks, setChecks] = useState([]);
@@ -219,8 +290,23 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
     });
 
   const unit = form.intervalUnit === 'hour' ? 60 : 1;
-  const intervalValue = form.schedule.intervalMinutes === '' ? '' : form.schedule.intervalMinutes / unit;
-  const setIntervalValue = (value) => setSchedule({ intervalMinutes: value === '' ? '' : Math.round(value * unit) });
+  const intervalValue =
+    form.schedule.intervalMinutes === '' ? '' : Math.round((form.schedule.intervalMinutes / unit) * 100) / 100;
+  // Зсув не може перевищувати половину інтервалу: при короткому інтервалі він
+  // зменшується сам, інакше сервер відхилить збереження.
+  const setIntervalMinutes = (minutes) =>
+    setForm((f) => {
+      const schedule = { ...f.schedule, intervalMinutes: minutes };
+      if (minutes !== '' && Number(f.schedule.jitterMinutes) > maxJitterFor(minutes)) {
+        schedule.jitterMinutes = maxJitterFor(minutes);
+      }
+      return { ...f, schedule };
+    });
+  const setIntervalValue = (value) => setIntervalMinutes(value === '' ? '' : Math.round(value * unit));
+  const pickPreset = (minutes) => {
+    setIntervalMinutes(minutes);
+    setForm((f) => ({ ...f, intervalUnit: minutes < 60 || minutes % 60 ? 'min' : 'hour' }));
+  };
 
   const checkInTelegram = async () => {
     setChecking(true);
@@ -247,11 +333,14 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
     setSaving(true);
     setError(null);
     try {
-      const { intervalUnit, chatId, ...rest } = form;
+      const { intervalUnit, chatIds, ...rest } = form;
       const payload = { ...rest, messages: filled };
-      if (task) await updateBroadcastTask(task._id, payload);
-      else await createBroadcastTask(account._id, { ...payload, chatId });
-      onSaved();
+      if (task) {
+        await updateBroadcastTask(task._id, payload);
+        onSaved(null);
+      } else {
+        onSaved(await createBroadcastTask(account._id, { ...payload, chatIds }));
+      }
     } catch (err) {
       // Сервер перевіряв лише заповнені варіанти: результати повертаються на їхні місця.
       const linkCheck = err?.response?.data?.linkCheck;
@@ -274,27 +363,38 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
   const estimate = perDayEstimate(s);
   const perChatQuota = quotas?.enabled ? quotas.chatMessagesPerChatPerDay : null;
   const linkQuota = quotas?.enabled ? quotas.chatLinksPerDay : null;
+  const totalQuota = quotas?.enabled ? quotas.chatMessagesPerDay : null;
+  const chatCount = task ? 1 : form.chatIds.length;
+  const hourQuota = quotas?.enabled ? quotas.chatMessagesPerHour : null;
+  const interval = Number(s.intervalMinutes) || 0;
+  const intervalError =
+    s.intervalMinutes === '' ? 'Вкажіть інтервал' : interval < MIN_INTERVAL ? `Інтервал щонайменше ${MIN_INTERVAL} хв` : '';
+  const maxJitter = maxJitterFor(interval);
+  // Скільки повідомлень на годину піде в усі обрані чати при такому інтервалі.
+  const perHour = interval ? Math.ceil(60 / interval) * Math.max(chatCount, 1) : 0;
+  const fitsWindow = windowFit(s);
 
   return (
     <Modal
-      title={task ? `Розсилка: ${task.chatTitle}` : 'Нова розсилка в чат'}
+      title={task ? `Розсилка: ${task.chatTitle}` : 'Нова розсилка'}
       onClose={onClose}
       className="broadcast-dialog"
     >
       <form onSubmit={handleSubmit}>
         {!task && (
-          <label className="field field-wide" style={{ marginBottom: 12 }}>
-            <span className="field-label">Куди надсилати</span>
-            <ChatSelect
-              chats={chats}
-              value={form.chatId}
-              presetChat={presetChat}
-              onChange={(chatId) => setForm({ ...form, chatId })}
-            />
-            <span className="muted" style={{ fontSize: 12 }}>
+          <fieldset className="broadcast-fieldset">
+            <legend className="card-title">Куди надсилати</legend>
+            <p className="muted" style={{ fontSize: 12.5, margin: '0 0 8px' }}>
               Групи й канали, у яких є цей акаунт. У канал можна писати, лише якщо акаунт його адміністратор.
-            </span>
-          </label>
+            </p>
+            <ChatPicker
+              chats={chats}
+              selected={form.chatIds}
+              presetChat={presetChat}
+              takenIds={takenIds}
+              onChange={(chatIds) => setForm((f) => ({ ...f, chatIds }))}
+            />
+          </fieldset>
         )}
 
         <fieldset className="broadcast-fieldset">
@@ -363,15 +463,29 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
 
         <fieldset className="broadcast-fieldset">
           <legend className="card-title">Як часто</legend>
+          <div className="interval-presets" role="group" aria-label="Швидкий вибір інтервалу">
+            {INTERVAL_PRESETS.map((minutes) => (
+              <button
+                key={minutes}
+                type="button"
+                className={`btn btn-sm${interval === minutes ? ' btn-primary' : ''}`}
+                aria-pressed={interval === minutes}
+                onClick={() => pickPreset(minutes)}
+              >
+                {intervalText(minutes)}
+              </button>
+            ))}
+          </div>
           <div className="form-grid">
             <label className="field">
               <span className="field-label">Надсилати кожні</span>
               <div className="broadcast-interval">
                 <input
                   type="number"
-                  min={form.intervalUnit === 'hour' ? 1 : 5}
-                  step={form.intervalUnit === 'hour' ? 0.5 : 1}
+                  min={form.intervalUnit === 'hour' ? 0.1 : MIN_INTERVAL}
+                  step="any"
                   value={intervalValue}
+                  aria-invalid={Boolean(intervalError)}
                   onChange={(e) => setIntervalValue(e.target.value === '' ? '' : Number(e.target.value))}
                 />
                 <select
@@ -383,20 +497,25 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
                   <option value="hour">год</option>
                 </select>
               </div>
+              {intervalError ? (
+                <span className="error-inline" style={{ fontSize: 12 }}>{intervalError}</span>
+              ) : (
+                <span className="muted" style={{ fontSize: 12 }}>Від {MIN_INTERVAL} хв до 7 діб</span>
+              )}
             </label>
             <NumberField
               label="Випадковий зсув, ± хв"
               value={s.jitterMinutes}
               min={0}
-              max={720}
-              onChange={(v) => setSchedule({ jitterMinutes: v })}
-              hint="Щоб повідомлення не йшли рівно щогодини"
+              max={maxJitter}
+              onChange={(v) => setSchedule({ jitterMinutes: v === '' ? '' : Math.min(v, maxJitter) })}
+              hint={`До половини інтервалу, зараз до ${maxJitter} хв. Щоб повідомлення не йшли як по годиннику`}
             />
             <NumberField
               label="Не більше на добу"
               value={s.maxPerDay}
               min={1}
-              max={100}
+              max={300}
               onChange={(v) => setSchedule({ maxPerDay: v })}
             />
           </div>
@@ -424,11 +543,34 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
           </div>
           {estimate !== null && (
             <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
-              Вийде до {estimate} повідомлень на день.
+              {chatCount > 1
+                ? `Вийде до ${estimate} повідомлень на день у кожен чат, разом до ${estimate * chatCount}.`
+                : `Вийде до ${estimate} повідомлень на день.`}
+              {fitsWindow > estimate && (
+                <span className="error-inline">
+                  {' '}
+                  Інтервал дозволив би до {fitsWindow} на день, але стоїть «Не більше на добу: {s.maxPerDay}». Після{' '}
+                  {s.maxPerDay}-го повідомлення розсилка чекатиме наступного дня, тож збільште це поле.
+                </span>
+              )}
+              {hourQuota !== null && perHour > hourQuota && (
+                <span className="error-inline">
+                  {' '}
+                  За годину вийде до {perHour} повідомлень, а ліміт акаунта - {hourQuota} на годину в усі чати разом,
+                  решта чекатиме.
+                </span>
+              )}
               {perChatQuota !== null && estimate > perChatQuota && (
                 <span className="error-inline">
                   {' '}
                   Ліміт акаунта пропустить лише {perChatQuota} в один чат на добу, решта стане на паузу.
+                </span>
+              )}
+              {chatCount > 1 && totalQuota !== null && estimate * chatCount > totalQuota && (
+                <span className="error-inline">
+                  {' '}
+                  У всі чати разом акаунт надсилає до {totalQuota} повідомлень на добу, частина розсилок стане на
+                  паузу.
                 </span>
               )}
               {withLinks && linkQuota !== null && (
@@ -460,9 +602,13 @@ function BroadcastForm({ account, task, presetChat, onClose, onSaved }) {
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={saving || linkErrors > 0 || !filled.length || (!task && !form.chatId)}
+            disabled={saving || linkErrors > 0 || Boolean(intervalError) || !filled.length || (!task && !form.chatIds.length)}
           >
-            {saving ? 'Збереження...' : 'Зберегти розсилку'}
+            {saving
+              ? 'Збереження...'
+              : !task && form.chatIds.length > 1
+                ? `Створити розсилки: ${form.chatIds.length}`
+                : 'Зберегти розсилку'}
           </button>
         </div>
       </form>
@@ -516,6 +662,13 @@ function BroadcastLog({ task }) {
       })}
     </ul>
   );
+}
+
+// Підсумок створення розсилок у кілька чатів одразу.
+function createdNotice({ created = [], skipped = [] }) {
+  const done = created.length === 1 ? `Розсилку створено: «${created[0].chatTitle}»` : `Створено розсилок: ${created.length}`;
+  if (!skipped.length) return done;
+  return `${done}. Пропущено: ${skipped.map((s) => `«${s.chatTitle || s.chatId}» (${s.reason})`).join(', ')}`;
 }
 
 function taskState(task) {
@@ -779,9 +932,12 @@ export default function TelegramBroadcastPanel({ accounts, preset, onPresetUsed 
           account={account}
           task={formState.task}
           presetChat={formState.presetChat}
+          takenIds={new Set((tasks || []).map((t) => t.chatId))}
           onClose={() => setFormState(null)}
-          onSaved={() => {
+          onSaved={(result) => {
             setFormState(null);
+            setError(null);
+            setNotice(result ? createdNotice(result) : null);
             load();
           }}
         />

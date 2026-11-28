@@ -16,7 +16,7 @@ const SECTIONS = [
   { id: 'templates', label: 'Заготовки коментарів' },
   { id: 'auto', label: 'Автокоментування' },
   { id: 'broadcast', label: 'Розсилка в чати' },
-  { id: 'replies', label: 'Автовідповіді в особистих' },
+  { id: 'replies', label: 'Автовідповіді й вступи' },
   { id: 'limits', label: 'Ліміти й безпека' },
 ];
 

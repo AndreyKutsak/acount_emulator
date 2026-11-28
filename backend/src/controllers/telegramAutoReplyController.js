@@ -3,6 +3,7 @@ const TelegramAccount = require("../models/TelegramAccount");
 const TelegramAutoReplyRule = require("../models/TelegramAutoReplyRule");
 const TelegramAutoReplyLog = require("../models/TelegramAutoReplyLog");
 const autoReply = require("../services/telegramAutoReply");
+const inbox = require("../services/telegramInbox");
 const matcher = require("../services/autoReplyMatcher");
 const { applyRule, badRequest } = require("../services/autoReplyRuleInput");
 
@@ -124,6 +125,68 @@ function applySettings(account, body = {}) {
     if (next[lo] > next[hi]) throw badRequest(`${lo} cannot exceed ${hi}`);
   }
   account.autoReply = next;
+  if (body.groupReplyDm) account.groupReplyDm = applyGroup(account, "groupReplyDm", body.groupReplyDm, GROUP_DM);
+  if (body.autoJoin) account.autoJoin = applyGroup(account, "autoJoin", body.autoJoin, AUTO_JOIN);
+}
+
+// Settings of the private message to group repliers and of joining channels:
+// numbers with their range, flags, and (for the message) its texts.
+const GROUP_DM = {
+  numbers: {
+    delayMinSec: [0, 3600],
+    delayMaxSec: [0, 3600],
+    repeatAfterDays: [0, 365],
+    maxPerDay: [1, 500],
+  },
+  flags: ["enabled", "skipExistingChats"],
+  pairs: [["delayMinSec", "delayMaxSec"]],
+  label: "Повідомлення в особисті",
+};
+const AUTO_JOIN = {
+  numbers: {
+    maxPerDay: [1, 200],
+    gapMinSec: [10, 3600],
+    gapMaxSec: [10, 3600],
+    maxLinksPerMessage: [1, 10],
+    leaveAfterDays: [0, 365],
+  },
+  flags: ["enabled", "fromPrivate", "fromGroupReplies", "includeGroups"],
+  pairs: [["gapMinSec", "gapMaxSec"]],
+  label: "Вступ у канали",
+};
+
+function applyGroup(account, field, body, spec) {
+  const next = { ...account.toObject()[field] };
+  for (const [key, [min, max]] of Object.entries(spec.numbers)) {
+    if (body[key] === undefined) continue;
+    const value = Number(body[key]);
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw badRequest(`${spec.label}: ${key} має бути числом від ${min} до ${max}`);
+    }
+    next[key] = value;
+  }
+  for (const key of spec.flags) {
+    if (body[key] !== undefined) next[key] = Boolean(body[key]);
+  }
+  for (const [lo, hi] of spec.pairs) {
+    if (next[lo] > next[hi]) throw badRequest(`${spec.label}: «від» більше за «до»`);
+  }
+  if (field === "autoJoin" && body.alreadyText !== undefined) {
+    next.alreadyText = String(body.alreadyText || "").trim().slice(0, 4000);
+  }
+  if (field === "groupReplyDm") {
+    if (body.messages !== undefined) {
+      if (!Array.isArray(body.messages)) throw badRequest("messages має бути списком текстів");
+      next.messages = body.messages.map((m) => String(m).trim()).filter(Boolean).slice(0, 20);
+      if (next.messages.some((m) => m.length > 4000)) {
+        throw badRequest("Текст повідомлення довший за 4000 символів");
+      }
+    }
+    if (next.enabled && !next.messages?.length) {
+      throw badRequest("Щоб увімкнути повідомлення в особисті, додайте хоча б один текст");
+    }
+  }
+  return next;
 }
 
 async function describe(account) {
@@ -131,6 +194,8 @@ async function describe(account) {
     accountId: account._id,
     authStatus: account.authStatus,
     settings: account.toObject().autoReply,
+    groupReplyDm: account.toObject().groupReplyDm,
+    autoJoin: account.toObject().autoJoin,
     status: autoReply.getStatus(account._id),
   };
 }
@@ -145,7 +210,8 @@ exports.updateSettings = handle(async (req, res) => {
   const account = await TelegramAccount.findById(req.params.id);
   if (!account) return res.status(404).json({ message: "Account not found" });
   applySettings(account, req.body || {});
-  if (account.autoReply.enabled && account.authStatus !== "authorized") {
+  const anyOn = account.autoReply.enabled || account.groupReplyDm?.enabled || account.autoJoin?.enabled;
+  if (anyOn && account.authStatus !== "authorized") {
     throw Object.assign(new Error("Log the account in to Telegram first"), { status: 409 });
   }
   await account.save();
@@ -213,3 +279,15 @@ exports.stats = handle(async (req, res) => {
 exports.status = (req, res) => {
   res.json(autoReply.getStatus());
 };
+
+// What the account did by itself: private messages to people who replied to it
+// in groups, joined channels (and joins still waiting).
+exports.inboxActions = handle(async (req, res) => {
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 200);
+  const kind = ["group_dm", "join"].includes(req.query.kind) ? req.query.kind : undefined;
+  const status = req.query.status ? String(req.query.status) : undefined;
+  // Not lean: defaults (leaveAfterDays = 2) apply to accounts saved before it.
+  const account = await TelegramAccount.findById(req.params.id, { autoJoin: 1 });
+  const leaveAfterDays = account?.autoJoin?.leaveAfterDays ?? 0;
+  res.json(await inbox.listActions(req.params.id, { kind, status, limit, leaveAfterDays }));
+});

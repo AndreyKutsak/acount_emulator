@@ -9,6 +9,26 @@ const utils = require("telegram/Utils");
 const { encrypt, decrypt } = require("./cryptoService");
 const limits = require("./telegramLimits");
 const postMedia = require("./postMedia");
+const messageLinks = require("./messageLinks");
+
+// A text to send exactly as typed (no markdown), with every link in it marked as
+// a link: a URL and an @name are then clickable for everyone, also those without
+// "https://" (przt7k.s.gy/...), and the first link gets a preview.
+function textMessage(text) {
+  const message = String(text || "");
+  const formattingEntities = [];
+  for (const link of messageLinks.extractLinks(message)) {
+    if (link.kind === "invalid") continue;
+    const offset = link.start;
+    const length = link.end - link.start;
+    formattingEntities.push(
+      link.mention
+        ? new Api.MessageEntityMention({ offset, length })
+        : new Api.MessageEntityUrl({ offset, length }),
+    );
+  }
+  return { message, formattingEntities, parseMode: false, linkPreview: true };
+}
 
 const IDLE_DISCONNECT_MS = 10 * 60 * 1000;
 
@@ -558,11 +578,10 @@ async function sendComment(account, chatRef, postId, text, { source = "auto" } =
       op,
       () =>
         client.sendMessage(peer, {
-          message: text,
+          // The text exactly as typed (not markdown), links clickable.
+          ...textMessage(text),
           // A channel post is answered in its discussion group, a group message in place.
           ...(entity.broadcast ? { commentTo: postId } : { replyTo: postId }),
-          // Send the text exactly as typed instead of interpreting it as markdown.
-          parseMode: false,
         }),
       { source },
     );
@@ -621,8 +640,8 @@ async function sendChatMessage(account, chatRef, text, { source = "auto" } = {})
     const sent = await limits.guard(
       account,
       op,
-      // Текст іде як є, без розбору markdown.
-      () => client.sendMessage(peer, { message: text, parseMode: false }),
+      // Текст іде як є, без розбору markdown; посилання клікабельні.
+      () => client.sendMessage(peer, textMessage(text)),
       { source },
     );
     return {
@@ -767,9 +786,27 @@ async function countChannels(client) {
 
 // Joins a group or channel by @username, t.me link or invite link, within the
 // account's join limits. Returns { status: "joined" | "requested" | "already", chat }.
-async function joinChat(account, chatRef, { source = "manual" } = {}) {
+// Whether the account is in the chat of a link: true / false, or null when the
+// link is not a group or channel (a person, a bot).
+async function chatMembership(account, chatRef) {
+  const ref = String(chatRef || "").trim();
+  return withClient(account, async (client) => {
+    const hash = inviteHash(ref);
+    if (hash) {
+      const invite = await client.invoke(new Api.messages.CheckChatInvite({ hash }));
+      return invite.className === "ChatInviteAlready";
+    }
+    const entity = await client.getEntity(publicName(ref));
+    if (entity.className !== "Channel" && entity.className !== "Chat") return null;
+    return !entity.left;
+  });
+}
+
+// channelsOnly: refuse groups, join channels only (auto-join from messages).
+async function joinChat(account, chatRef, { source = "manual", channelsOnly = false } = {}) {
   const ref = String(chatRef || "").trim();
   if (!ref) throw badRequest("Вкажіть @username, посилання t.me або посилання-запрошення");
+  const notChannel = () => badRequest("Це група, а не канал");
   return withClient(account, async (client) => {
     const hash = inviteHash(ref);
     let entity = null;
@@ -779,11 +816,14 @@ async function joinChat(account, chatRef, { source = "manual" } = {}) {
         return { status: "already", chat: toChatSummary(invite.chat) };
       }
       if (invite.className === "ChatInvitePeek") entity = invite.chat;
+      const broadcast = entity ? Boolean(entity.broadcast) : Boolean(invite.broadcast);
+      if (channelsOnly && !broadcast) throw notChannel();
     } else {
       entity = await client.getEntity(publicName(ref));
       if (entity.className !== "Channel" && entity.className !== "Chat") {
         throw badRequest("Це не група і не канал");
       }
+      if (channelsOnly && !entity.broadcast) throw notChannel();
       if (entity.className === "Channel" && entity.left === false) {
         return { status: "already", chat: toChatSummary(entity) };
       }
@@ -834,9 +874,69 @@ async function joinChat(account, chatRef, { source = "manual" } = {}) {
   });
 }
 
+// Telegram errors meaning "the account is not in that chat (any more)".
+const NOT_MEMBER_ERRORS = new Set([
+  "USER_NOT_PARTICIPANT",
+  "CHANNEL_PRIVATE",
+  "CHANNEL_INVALID",
+  "CHAT_ID_INVALID",
+  "PEER_ID_INVALID",
+  "INVITE_HASH_EXPIRED",
+  "INVITE_HASH_INVALID",
+  "USERNAME_NOT_OCCUPIED",
+  "USERNAME_INVALID",
+]);
+
+// The chat to leave: by its id (known after a join), else by the link it was
+// joined through. -> InputPeer, or null when the account is not in it.
+async function peerToLeave(client, { chatId, link }) {
+  if (chatId && /^-?\d+$/.test(String(chatId))) {
+    const peer = await resolvePeer(client, chatId).catch(() => null);
+    if (peer) return peer;
+  }
+  const ref = String(link || "").trim();
+  if (!ref) return null;
+  const hash = inviteHash(ref);
+  if (hash) {
+    const invite = await client.invoke(new Api.messages.CheckChatInvite({ hash }));
+    return invite.className === "ChatInviteAlready" ? utils.getInputPeer(invite.chat) : null;
+  }
+  const entity = await client.getEntity(publicName(ref));
+  if (entity.className !== "Channel" && entity.className !== "Chat") return null;
+  if (entity.left) return null;
+  return utils.getInputPeer(entity);
+}
+
+// Leaves a channel or group the account joined (auto-join leaves them after
+// account.autoJoin.leaveAfterDays). -> { status: "left" | "not_member" }.
+async function leaveChat(account, { chatId = "", link = "" } = {}) {
+  return withClient(account, async (client) => {
+    try {
+      const peer = await peerToLeave(client, { chatId, link });
+      if (!peer) return { status: "not_member" };
+      if (peer.className === "InputPeerChannel") {
+        await client.invoke(new Api.channels.LeaveChannel({ channel: utils.getInputChannel(peer) }));
+      } else if (peer.className === "InputPeerChat") {
+        await client.invoke(
+          new Api.messages.DeleteChatUser({ chatId: peer.chatId, userId: new Api.InputUserSelf() }),
+        );
+      } else {
+        return { status: "not_member" };
+      }
+      return { status: "left" };
+    } catch (err) {
+      if (NOT_MEMBER_ERRORS.has(err.errorMessage)) return { status: "not_member" };
+      throw err;
+    }
+  });
+}
+
 // Logging in (code, QR, session import, 2FA) lives in telegramAuth.js.
 module.exports = {
   importPost,
+  resolvePeer,
+  textMessage,
+  chatMembership,
   getClient,
   withClient,
   pinClient,
@@ -854,4 +954,5 @@ module.exports = {
   inspectLinks,
   cachedLinkInfo,
   joinChat,
+  leaveChat,
 };

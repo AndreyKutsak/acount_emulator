@@ -153,8 +153,10 @@ function applySettings(task, body = {}) {
     activeFrom: s.activeFrom,
     activeTo: s.activeTo,
     intervalMinutes,
-    jitterMinutes: intInRange(s.jitterMinutes, "Випадковий зсув, хв", 0, maxJitter),
-    maxPerDay: intInRange(s.maxPerDay, "Повідомлень на добу", 1, 100),
+    // Зсув більший за половину інтервалу (типові 15 хв при інтервалі 20 хв)
+    // не відхиляється, а зменшується до допустимого.
+    jitterMinutes: Math.min(intInRange(s.jitterMinutes, "Випадковий зсув, хв", 0, 720), maxJitter),
+    maxPerDay: intInRange(s.maxPerDay, "Повідомлень на добу", 1, 300),
   };
 
   let enabledNow = false;
@@ -212,35 +214,106 @@ exports.listTasks = handle(async (req, res) => {
   res.json(await Promise.all(tasks.map(describeTask)));
 });
 
-exports.createTask = withAccount(async (account, req, res) => {
-  const chatRef = String(req.body?.chatId || "").trim();
-  if (!chatRef) throw badRequest("Оберіть чат");
-  const chat = await telegramService.getChat(account, chatRef);
-  if (!chat.canWrite) {
-    throw badRequest(`Акаунт не може писати в «${chat.title}»: ${chat.writeBlock}`);
+const MAX_CHATS_PER_REQUEST = 50;
+
+function chatIdsInput(body = {}) {
+  const raw = Array.isArray(body.chatIds) ? body.chatIds : [body.chatId];
+  const ids = [...new Set(raw.map((id) => String(id || "").trim()).filter(Boolean))];
+  if (!ids.length) throw badRequest("Оберіть хоча б один чат");
+  if (ids.length > MAX_CHATS_PER_REQUEST) {
+    throw badRequest(`За раз можна обрати до ${MAX_CHATS_PER_REQUEST} чатів`);
   }
-  const task = new TelegramBroadcastTask({
+  return ids;
+}
+
+// Чати за id: спершу зі списку чатів акаунта (один запит на всі), а яких там
+// немає - поштучно. -> Map(id -> chat | { error })
+async function loadChats(account, ids) {
+  const found = new Map();
+  if (ids.length > 1) {
+    for (const chat of await telegramService.listChats(account)) {
+      if (ids.includes(chat.id)) found.set(chat.id, chat);
+    }
+  }
+  for (const id of ids) {
+    if (found.has(id)) continue;
+    try {
+      found.set(id, await telegramService.getChat(account, id));
+    } catch (err) {
+      // Один недоступний чат не зриває створення решти.
+      if (ids.length === 1) throw err;
+      found.set(id, { id, error: broadcast.errorText(err) });
+    }
+  }
+  return found;
+}
+
+// Body: { chatIds: [...] } (або один chatId) + налаштування. Кожен чат отримує
+// свою розсилку з однаковими текстом, приміткою й розкладом.
+// -> 201 { created: [...], skipped: [{ chatId, chatTitle, reason }] }
+exports.createTask = withAccount(async (account, req, res) => {
+  const ids = chatIdsInput(req.body);
+
+  // Налаштування й посилання перевіряються один раз, на зразку.
+  const sample = new TelegramBroadcastTask({
     account: account._id,
-    chatId: chat.id,
-    chatTitle: chat.title,
-    chatUsername: chat.username || "",
-    chatType: chat.type,
+    chatId: "-",
+    chatType: "supergroup",
     linkPolicy: normalizePolicy(req.body?.linkPolicy || "telegram"),
     messages: cleanMessagesInput(req.body?.messages),
   });
-  applySettings(task, { ...req.body, enabled: undefined });
-  task.enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : true;
-  await assertLinksAllowed(account, task.messages, task.linkPolicy);
-  task.nextRunAt = task.enabled ? broadcast.firstRun(task.schedule, new Date()) : null;
-  try {
-    await task.save();
-  } catch (err) {
-    if (err.code === 11000) {
-      return res.status(409).json({ message: "Цей акаунт уже має розсилку в цей чат, змініть наявну" });
+  applySettings(sample, { ...req.body, enabled: undefined });
+  const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : true;
+  await assertLinksAllowed(account, sample.messages, sample.linkPolicy);
+
+  const chats = await loadChats(account, ids);
+  const existing = new Set(
+    await TelegramBroadcastTask.distinct("chatId", { account: account._id, chatId: { $in: ids } }),
+  );
+  const created = [];
+  const skipped = [];
+  const skip = (chat, reason) => skipped.push({ chatId: chat.id, chatTitle: chat.title || "", reason });
+
+  for (const id of ids) {
+    const chat = chats.get(id);
+    if (chat.error) {
+      skip(chat, chat.error);
+      continue;
     }
-    throw err;
+    if (!chat.canWrite) {
+      skip(chat, `акаунт не може писати: ${chat.writeBlock}`);
+      continue;
+    }
+    if (existing.has(chat.id)) {
+      skip(chat, "розсилка в цей чат уже є, змініть наявну");
+      continue;
+    }
+    const task = new TelegramBroadcastTask({
+      account: account._id,
+      chatId: chat.id,
+      chatTitle: chat.title,
+      chatUsername: chat.username || "",
+      chatType: chat.type,
+      linkPolicy: sample.linkPolicy,
+      messages: sample.messages,
+      schedule: sample.toObject().schedule,
+      enabled,
+    });
+    task.nextRunAt = enabled ? broadcast.firstRun(task.schedule, new Date()) : null;
+    try {
+      await task.save();
+      created.push(await describeTask(task));
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+      skip(chat, "розсилка в цей чат уже є, змініть наявну");
+    }
   }
-  res.status(201).json(await describeTask(task));
+
+  if (!created.length) {
+    const reasons = skipped.map((s) => `«${s.chatTitle || s.chatId}»: ${s.reason}`).join("; ");
+    return res.status(ids.length === 1 ? 400 : 409).json({ message: `Жодної розсилки не створено. ${reasons}`, skipped });
+  }
+  res.status(201).json({ created, skipped });
 });
 
 exports.updateTask = handle(async (req, res) => {

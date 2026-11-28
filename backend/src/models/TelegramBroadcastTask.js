@@ -33,7 +33,7 @@ const telegramBroadcastTaskSchema = new mongoose.Schema(
       // кожне надсилання (± jitter), щоб не було рівно «щогодини о :00».
       intervalMinutes: { type: Number, default: 180, min: 5, max: 10080 },
       jitterMinutes: { type: Number, default: 15, min: 0, max: 720 },
-      maxPerDay: { type: Number, default: 3, min: 1, max: 100 },
+      maxPerDay: { type: Number, default: 3, min: 1, max: 300 },
     },
     // Коли наступне надсилання за розкладом.
     nextRunAt: { type: Date, default: null },

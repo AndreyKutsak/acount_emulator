@@ -273,7 +273,10 @@ async function processTask(task, now) {
   }
   const gapEnd = (await lastAccountSend(account)) + ACCOUNT_GAP_MS;
   if (gapEnd > now.getTime()) {
-    task.nextRunAt = new Date(gapEnd + Math.round(Math.random() * 30 * 1000));
+    // Невеликий випадковий запас, щоб чати не йшли рівно через паузу, але не
+    // більше третини паузи: інакше коло по багатьох чатах розтягується.
+    const spread = Math.min(30 * 1000, ACCOUNT_GAP_MS / 3);
+    task.nextRunAt = new Date(gapEnd + Math.round(Math.random() * spread));
     return task.save();
   }
 
