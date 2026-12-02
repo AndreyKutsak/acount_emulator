@@ -678,7 +678,7 @@ def workflow_play(body: PlayBody) -> dict[str, Any]:
 # ------------------------------- AI-агент (Claude Haiku або Colibrì) ----
 class AgentRunBody(BaseModel):
     goal: str
-    steps: int = 10               # максимум кроків агента (1-60)
+    steps: int = 60               # максимум кроків агента (1-60)
     model: Optional[str] = None   # claude-... або модель Colibrì; інакше AGENT_MODEL з automation/.env
     mode: str = "ui"              # ui - лише розмітка екрана; vision - скриншоти (mobile_agent.py)
     data: Optional[dict[str, Any]] = None   # дані для полів за плейсхолдерами (лише mode=ui)

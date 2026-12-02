@@ -195,7 +195,7 @@
       <h2>AI-агент (завдання природною мовою)</h2>
       <textarea id="agGoal" rows="2" spellcheck="false" placeholder="Напр.: Відкрий Налаштування і вимкни Wi-Fi"></textarea>
       <div class="grid" style="margin-top:8px">
-        <label class="chk">кроків <input id="agSteps" type="number" value="10" min="1" max="60" style="width:64px"></label>
+        <label class="chk">кроків <input id="agSteps" type="number" value="60" min="1" max="60" style="width:64px"></label>
         <select id="agMode" title="Як агент бачить екран">
           <option value="ui" selected>Розмітка (з перевірками)</option>
           <option value="vision">Скриншоти</option>
@@ -561,7 +561,7 @@ $('agRun').onclick = async ()=>{
   const m = agModelInfo();
   if(m && !m.ready) return toast('модель недоступна: ' + m.hint, true);
   try{
-    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value||null,
+    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||60, model:$('agModel').value||null,
                                                 mode:$('agMode').value, data, finish_after_fill: $('agFinish').checked,
                                                 apps: agApps});
     agRender(st); toast('агента запущено');
