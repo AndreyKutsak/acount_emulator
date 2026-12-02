@@ -27,6 +27,9 @@ const threadsDmRuleSchema = new mongoose.Schema(
     matchMode: { type: String, enum: ["any", "all"], default: "any" },
     keywords: { type: [String], default: [] },
     isFallback: { type: Boolean, default: false },
+    // Лише для channel=comments: правило діє тільки під постами цих типів
+    // (назви «Типів постів»); порожньо = під будь-якими.
+    postTypes: { type: [String], default: [] },
     // Один випадковий; spintax "{a|b}"; рядок "---" ділить на кілька повідомлень.
     replies: {
       type: [String],

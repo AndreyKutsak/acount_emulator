@@ -55,6 +55,14 @@ async function saveUpload(req) {
   return { url: PUBLIC_PREFIX + path.basename(file), name, size };
 }
 
+// Зберігає готові байти (фото, скачане з Telegram) як завантажене фото -> "/uploads/posts/...".
+async function saveBuffer(buffer, ext = ".jpg") {
+  await fs.promises.mkdir(POSTS_DIR, { recursive: true });
+  const file = path.join(POSTS_DIR, `post_${Date.now()}_${crypto.randomBytes(4).toString("hex")}${ext}`);
+  await fs.promises.writeFile(file, buffer);
+  return PUBLIC_PREFIX + path.basename(file);
+}
+
 // Локальні файли для публікації з телефона (міст працює на цій же машині).
 // Свої /uploads/posts/... беруться з диска, сторонні http(s) - завантажуються
 // в тимчасові файли. -> { paths, cleanup() }
@@ -82,4 +90,4 @@ async function localFiles(images) {
   return { paths: ordered, cleanup: () => cleanupTempFiles(temp) };
 }
 
-module.exports = { saveUpload, localFiles, MAX_IMAGES, PUBLIC_PREFIX };
+module.exports = { saveUpload, saveBuffer, localFiles, MAX_IMAGES, PUBLIC_PREFIX };

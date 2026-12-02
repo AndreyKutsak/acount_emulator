@@ -5,6 +5,7 @@ import ItemForm from "./components/ItemForm";
 import ItemList from "./components/ItemList";
 import VpnServersPage from "./pages/VpnServersPage";
 import SocialAccountsPage from "./pages/SocialAccountsPage";
+import RegistrationsPage from "./pages/RegistrationsPage";
 import PostsPage from "./pages/PostsPage";
 import ThreadsCommentsPage from "./pages/ThreadsCommentsPage";
 import ThreadsDmPage from "./pages/ThreadsDmPage";
@@ -13,6 +14,7 @@ import DashboardPage from "./pages/DashboardPage";
 import AndroidPage from "./pages/AndroidPage";
 import HelpPage from "./pages/HelpPage";
 import ProfilesPage from "./pages/ProfilesPage";
+import { RuntimeBanner, RuntimeFooter } from "./components/RuntimeGate";
 
 function ItemsPage() {
   const [items, setItems] = useState([]);
@@ -78,6 +80,7 @@ const TABS = [
   { id: "android", group: "Пристрої", label: "Телефони", Component: AndroidPage },
   { id: "profiles", group: "Пристрої", label: "Профілі", Component: ProfilesPage },
   { id: "accounts", group: "Облікові записи", label: "Акаунти", Component: SocialAccountsPage },
+  { id: "registrations", group: "Облікові записи", label: "Реєстрація", Component: RegistrationsPage },
   { id: "telegram", group: "Облікові записи", label: "Telegram", Component: TelegramPage },
   { id: "vpn", group: "Облікові записи", label: "VPN сервери", Component: VpnServersPage },
   { id: "help", group: "Довідка", label: "Інструкція", Component: HelpPage },
@@ -191,8 +194,10 @@ export default function App() {
             </div>
           ))}
         </nav>
+        <RuntimeFooter />
       </aside>
       <main className="main">
+        <RuntimeBanner />
         <Active />
       </main>
       <nav className="bottom-nav" aria-label="Швидкі розділи">

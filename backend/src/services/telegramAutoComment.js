@@ -14,6 +14,7 @@ const TelegramCommentTask = require("../models/TelegramCommentTask");
 const TelegramCommentTemplate = require("../models/TelegramCommentTemplate");
 const TelegramCommentLog = require("../models/TelegramCommentLog");
 const TelegramCommentTopic = require("../models/TelegramCommentTopic");
+const TelegramPostTopic = require("../models/TelegramPostTopic");
 const { classifyPost, postKeywordHits } = require("./commentTopics");
 const telegramService = require("./telegramService");
 const limits = require("./telegramLimits");
@@ -203,11 +204,18 @@ async function loadTemplatesByTopic(language) {
 
 // Which topics a comment under this post may come from, in order of preference.
 // Returns null when the post must not be commented (avoid-topic, nothing fits).
-function topicsForPost(task, post, topics) {
+function topicsForPost(task, post, topics, manualTopic = null) {
   const allowed = taskTopics(task);
   const allowedTopics = allowed.length ? topics.filter((t) => allowed.includes(t.name)) : topics;
   const universal = (allowed.length ? allowedTopics : topics).filter((t) => t.universal);
-  const match = classifyPost(post.text, topics);
+  // A topic set by hand beats the keyword classification (ignored if it was
+  // deleted or disabled meanwhile).
+  const manual = manualTopic && topics.find((t) => t.name === manualTopic && t.enabled !== false);
+  const match = manual
+    ? manual.avoid
+      ? { avoid: manual, matchedKeywords: ["вручну"] }
+      : { topic: manual, matchedKeywords: ["вручну"] }
+    : classifyPost(post.text, topics);
 
   // Sensitive posts (tragedies etc.) are never commented, whatever the mode.
   if (match?.avoid) {
@@ -307,6 +315,14 @@ async function pickPostAndTemplate(task, account, now, { oldestFirst, applyDelay
     createdAt: { $gte: new Date(now.getTime() - RECENT_IN_CHAT_DAYS * 86400 * 1000) },
   });
   const avoidIds = new Set([...usedInChat, ...task.recentTemplates].map(String));
+  const manualTopics = new Map(
+    (
+      await TelegramPostTopic.find({
+        chatId: task.chatId,
+        postId: { $in: eligible.map((post) => post.id) },
+      }).lean()
+    ).map((row) => [row.postId, row.topic]),
+  );
 
   let lastReason = NO_POSTS;
   for (const post of eligible) {
@@ -318,7 +334,7 @@ async function pickPostAndTemplate(task, account, now, { oldestFirst, applyDelay
         continue;
       }
     }
-    const plan = topicsForPost(task, post, topics);
+    const plan = topicsForPost(task, post, topics, manualTopics.get(post.id));
     if (plan.skip) {
       lastReason = plan.skip;
       continue;

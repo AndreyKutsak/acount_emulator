@@ -167,3 +167,32 @@ test("ротація враховує варіанти з попередніх �
   }
   assert.equal(matcher.renderReplyVariant({ replies: [] }), null);
 });
+
+test("відповіді залежать від типу поста", () => {
+  const forJobs = rule({ name: "Для вакансій", keywords: ["привіт"], replies: ["про вакансію"], postTypes: ["Вакансія"] });
+  const forAll = rule({ name: "Для всіх", keywords: ["привіт"], replies: ["загальна"], priority: -1 });
+  const run = (extra) =>
+    planReplies([{ ...chat("a", "привіт", "comments"), ...extra }], [forJobs, forAll], { budget: 5 })[0];
+  assert.equal(run({ postType: "Вакансія" }).texts[0], "про вакансію");
+  assert.equal(run({ postType: "Політика" }).texts[0], "загальна");
+  assert.equal(run({ postType: "" }).texts[0], "загальна");
+  assert.equal(run({ postType: "Політика", postAvoid: true }).status, "skipped");
+});
+
+test("postTypeMatcher: ручний тип і тип за ключовими словами", () => {
+  const { postTypeMatcher } = require("../src/services/threadsDm");
+  const topics = [
+    { name: "Вакансія", keywords: ["вакансі*"], enabled: true },
+    { name: "Політика", keywords: ["вибори"], avoid: true, enabled: true },
+  ];
+  const typeOf = postTypeMatcher(
+    [
+      { text: "Працівник складу, Польща. Вакансія від роботодавця", postType: "" },
+      { text: "Цікаві новини про життя в місті, нічого особливого", postType: "Політика" },
+    ],
+    topics,
+  );
+  assert.deepEqual(typeOf("Працівник складу, Польща. Вакансія"), { name: "Вакансія", avoid: false });
+  assert.deepEqual(typeOf("Цікаві новини про життя в місті"), { name: "Політика", avoid: true });
+  assert.equal(typeOf("Невідомий пост якийсь тут"), null);
+});

@@ -42,7 +42,10 @@ function PostAccountRow({ entry }) {
         {account.platform && <span className="post-account-platform">{account.platform}</span>}
       </div>
       <div className="post-account-status">
-        <span className={`status-badge ${cls}`}>{label}</span>
+        <span className={`status-badge ${cls}`} title={entry.lastError || undefined}>{label}</span>
+        {entry.status === 'failed' && entry.lastError && (
+          <span className="muted">{entry.lastError}</span>
+        )}
         {published && entry.publishedAt && (
           <span className="muted">{formatDate(entry.publishedAt)}</span>
         )}
@@ -104,6 +107,7 @@ export default function PostTable({ posts, onDelete, onEdit, onChange }) {
                     {{ short: 'Короткий', job: 'Вакансія', free: 'Без шаблону' }[post.templateKind]}
                   </span>
                 )}
+                {post.postType && <span className="post-kind">{post.postType}</span>}
                 <span className="post-schedule">
                   {post.scheduledAt
                     ? `Заплановано: ${formatDate(post.scheduledAt)}`

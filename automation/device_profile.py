@@ -364,11 +364,41 @@ def _edit_build_prop(serial: str, props: dict[str, str]) -> dict[str, Any]:
     return {"ok": True, "updated_keys": list(props.keys())}
 
 
+# Найширше фото, яке приймає галерея Threads/Instagram (1.91:1). З ширшим фото
+# (скріншот банку 1440x387 тощо) кнопка «Готово» в галереї мовчки нічого не робить.
+MAX_LANDSCAPE_RATIO = 1.91
+_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def _fit_landscape(src: Path) -> Optional[Path]:
+    """Копія занадто широкого фото з білими полями зверху й знизу до 1.91:1
+    (тимчасовий файл з тим самим ім'ям), або None, якщо фото й так підходить."""
+    if src.suffix.lower() not in _IMAGE_EXT:
+        return None
+    from PIL import Image, ImageOps
+
+    with Image.open(src) as raw:
+        img = ImageOps.exif_transpose(raw)
+        w, h = img.size
+        if not h or w / h <= MAX_LANDSCAPE_RATIO:
+            return None
+        new_h = int(w / MAX_LANDSCAPE_RATIO + 0.999)
+        canvas = Image.new("RGB", (w, new_h), (255, 255, 255))
+        canvas.paste(img.convert("RGB"), (0, (new_h - h) // 2))
+        out = Path(tempfile.mkdtemp(prefix="media_fit_")) / src.name
+        if out.suffix.lower() in {".jpg", ".jpeg"}:
+            canvas.save(out, quality=95)
+        else:
+            canvas.save(out)
+        return out
+
+
 def push_media(serial: str, source: str, dest_dir: str = "/sdcard/DCIM/Camera") -> dict[str, Any]:
     """Залити фото/відео з ПК у «галерею» пристрою і просканувати, щоб його було видно.
 
     source — локальний шлях на хості моста. Після push робимо медіа-скан
     (broadcast + fallback `cmd media rescan`), бо інакше MediaStore/Threads файл не бачать.
+    Занадто широке фото заливається з білими полями (див. _fit_landscape).
     """
     src = Path(source)
     if not src.exists():
@@ -376,8 +406,22 @@ def push_media(serial: str, source: str, dest_dir: str = "/sdcard/DCIM/Camera") 
     name = src.name
     dest = f"{dest_dir.rstrip('/')}/{name}"
 
+    fitted = None
+    try:
+        fitted = _fit_landscape(src)
+    except Exception:  # noqa: BLE001 - не картинка чи битий файл: заливаємо як є
+        fitted = None
+
     _sh(serial, f"mkdir -p {dest_dir}")
-    code, out = _adb(serial, "push", str(src), dest, timeout=120)
+    try:
+        code, out = _adb(serial, "push", str(fitted or src), dest, timeout=120)
+    finally:
+        if fitted:
+            fitted.unlink(missing_ok=True)
+            try:
+                fitted.parent.rmdir()
+            except OSError:
+                pass
     if "error" in out.lower() or "failed" in out.lower() or "no such" in out.lower():
         return {"ok": False, "stage": "push", "error": out.strip()[:200]}
 
@@ -387,7 +431,7 @@ def push_media(serial: str, source: str, dest_dir: str = "/sdcard/DCIM/Camera") 
     _sh(serial, f'cmd media rescan "{dest}"')
     _sh(serial, f'cmd media rescan "{dest_dir}"')
 
-    return {"ok": True, "dest": dest, "name": name}
+    return {"ok": True, "dest": dest, "name": name, "padded": bool(fitted)}
 
 
 def apply_persistent(

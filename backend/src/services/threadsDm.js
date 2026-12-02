@@ -20,6 +20,8 @@ const ThreadsDmLog = require("../models/ThreadsDmLog");
 const bridge = require("./androidBridgeService");
 const matcher = require("./autoReplyMatcher");
 const { isJobPost } = require("./threadsPostRules");
+const TelegramCommentTopic = require("../models/TelegramCommentTopic");
+const { classifyPost } = require("./commentTopics");
 
 const MAX_ATTEMPTS = 3;
 // Не текст, а службовий рядок списку: реакція на наше повідомлення.
@@ -69,7 +71,16 @@ function planReplies(
       continue;
     }
     const skipRuleIds = usedRules.get(String(chat.username).toLowerCase()) || new Set();
-    const { category, candidates, match } = matcher.classify(rules, text, { skipRuleIds });
+    if (chat.postAvoid) {
+      out.push({ ...base, status: "skipped", reason: `пост типу «${chat.postType}» не коментується` });
+      continue;
+    }
+    // Відповіді залежать від типу поста: правила з postTypes діють лише під ним.
+    const { category, candidates, match } = matcher.classify(
+      chat.postType !== undefined ? rulesForPostType(rules, chat.postType) : rules,
+      text,
+      { skipRuleIds },
+    );
     const decided = { ...base, match, category, candidates };
     if (!match) {
       out.push({ ...decided, status: "no_match" });
@@ -301,6 +312,31 @@ function jobContextMatcher(posts) {
   };
 }
 
+// Тип нашого поста за початком його тексту (як у jobContextMatcher): ручний
+// Post.postType, інакше за ключовими словами типів. -> context => { name, avoid } | null
+// (null - пост не знайдено або тип не визначено).
+function postTypeMatcher(posts, topics) {
+  const list = (posts || [])
+    .map((p) => ({ prefix: postPrefix(p.text), text: p.text, postType: p.postType }))
+    .filter((p) => p.prefix);
+  return (context) => {
+    const ctx = postPrefix(context);
+    if (ctx.length < MIN_CONTEXT) return null;
+    const post = list.find((p) => p.prefix.startsWith(ctx));
+    if (!post) return null;
+    const manual = post.postType && topics.find((t) => t.name === post.postType && t.enabled !== false);
+    if (manual) return { name: manual.name, avoid: Boolean(manual.avoid) };
+    const match = classifyPost(post.text, topics);
+    if (!match) return null;
+    const topic = match.avoid || match.topic;
+    return { name: topic.name, avoid: Boolean(match.avoid) };
+  };
+}
+
+// Правила, що підходять до типу поста: без postTypes - до будь-якого.
+const rulesForPostType = (rules, type) =>
+  (rules || []).filter((r) => !r.postTypes?.length || (type && r.postTypes.includes(type)));
+
 // Які коментарі взагалі розглядати (без бази): не наші акаунти, свіжі, без
 // наявних відповідей (якщо skipAnswered), з текстом; з onlyJobPosts - лише під
 // вакансіями (isJob - jobContextMatcher за постами акаунта).
@@ -338,13 +374,13 @@ async function handleComments(account, serial, log = []) {
     const ownUsernames = new Set(own.map((a) => String(a.username).toLowerCase()));
     ownUsernames.add(String(account.username).toLowerCase());
     const onlyJobPosts = settings.onlyJobPosts !== false;
-    const posts = onlyJobPosts
-      ? await Post.find({ accounts: { $elemMatch: { account: account._id, status: "published" } } })
-          .sort({ _id: -1 })
-          .limit(300)
-          .select("text jobTemplate")
-          .lean()
-      : [];
+    const posts = await Post.find({ accounts: { $elemMatch: { account: account._id, status: "published" } } })
+      .sort({ _id: -1 })
+      .limit(300)
+      .select("text jobTemplate postType")
+      .lean();
+    const topics = await TelegramCommentTopic.find({ enabled: true }).lean();
+    const typeOf = postTypeMatcher(posts, topics);
     const found = scan?.comments || [];
     const comments = eligibleComments(found, {
       ownUsernames,
@@ -361,6 +397,8 @@ async function handleComments(account, serial, log = []) {
       context: c.context || "",
       folder: "comments",
       key: commentKey(c),
+      postType: typeOf(c.context)?.name || "",
+      postAvoid: Boolean(typeOf(c.context)?.avoid),
     }));
 
     const keys = chats.map((c) => c.key);
@@ -460,6 +498,8 @@ module.exports = {
   planReplies,
   eligibleComments,
   jobContextMatcher,
+  postTypeMatcher,
+  rulesForPostType,
   shouldRunDm,
   shouldRunComments,
   messageKey,

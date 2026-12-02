@@ -37,6 +37,8 @@ from typing import Any, Optional
 
 import uiautomator2 as u2
 
+import humanize
+
 THREADS_PKG = "com.instagram.barcelona"
 BROADCAST_IDLE_TIMEOUT = 480
 
@@ -107,7 +109,8 @@ def _center(bounds: str) -> tuple[int, int]:
 
 
 def _tap(d: u2.Device, node: dict[str, str]) -> None:
-    d.click(*_center(node["bounds"]))
+    """Тап у випадкову точку всередині елемента після випадкової паузи (0.5-3 с)."""
+    humanize.tap(d, node["bounds"])
 
 
 # --- екран / блокування (важливо для фізичних телефонів) ---------------------
@@ -250,6 +253,15 @@ def _attach_media(d: u2.Device, count: int, timeout: float, step) -> None:
         thumbs = _gallery_thumbs(d)
     if len(thumbs) < count:
         raise RuntimeError(f"у галереї {len(thumbs)} фото, а потрібно {count}")
+    # Чернетка з минулого обірваного запуску приходить з уже вибраними фото:
+    # знімаємо їх, інакше вибраних буде більше, ніж у пості.
+    stale = [n for n in thumbs if GALLERY_SELECTED_RE.match(n.get("content-desc", ""))]
+    for node in stale:
+        _tap(d, node)
+        time.sleep(0.6)
+    if stale:
+        step("deselected %d photo(s) left from a draft", len(stale))
+        thumbs = _gallery_thumbs(d)
     for node in reversed(thumbs[:count]):
         _tap(d, node)
         time.sleep(random.uniform(0.6, 1.2))
@@ -261,6 +273,11 @@ def _attach_media(d: u2.Device, count: int, timeout: float, step) -> None:
         raise RuntimeError("кнопку «Готово» в галереї не знайдено")
     _tap(d, done)
     if not _wait(d, timeout=timeout, resource_id="new_thread_screen_composer"):
+        if _find(d, resource_id=GALLERY_ITEM_ID):
+            # Галерея лишилась відкритою: Threads не прийняв вибране фото
+            # (найчастіше занадто широке, ширше за 1.91:1).
+            raise RuntimeError("Threads не прийняв фото: після «Готово» галерея не закрилась "
+                               "(перевірте пропорції фото)")
         raise RuntimeError("після вибору фото композер не повернувся")
     time.sleep(1.5)
     attached = 0
@@ -347,7 +364,13 @@ def threads_post(d: u2.Device, text: str, publish: bool = True, timeout: float =
     step("composer opened")
     time.sleep(1.0)                      # дати клавіатурі піднятись
     if media:
-        _attach_media(d, len(media), timeout, step)
+        try:
+            _attach_media(d, len(media), timeout, step)
+        except Exception:
+            # Наступна спроба заллє фото знову; старі копії в галереї лише
+            # зсувають «останні N» плиток.
+            _remove_device_files(d, media)
+            raise
         # Після галереї фокус у полі не гарантований: ставимо його тапом.
         field = _wait(d, timeout=timeout, resource_id="new_thread_screen_composer")
         if field:
@@ -651,6 +674,7 @@ def _dm_rows(xml: str, folder: str) -> list[dict[str, Any]]:
         out.append({
             "folder": folder, "username": username, "preview": preview.strip(),
             "unread": unread, "center": ((rx1 + rx2) // 2, (ry1 + ry2) // 2),
+            "bounds": (rx1, ry1, rx2, ry2),
         })
     return out
 
@@ -763,7 +787,7 @@ def threads_dm_scan(d: u2.Device, folders: Optional[list[str]] = None, known: Op
                 if not row:
                     step("row %s not found again", r["username"])
                     continue
-                d.click(*row["center"])
+                humanize.tap(d, row["bounds"])
                 time.sleep(3.0)
                 msgs = _dm_messages(d.dump_hierarchy())
                 opened += 1
@@ -790,7 +814,7 @@ def _dm_send_one(d: u2.Device, item: dict[str, Any], timeout: float, step) -> No
         row = _dm_find_row(d, folder, username)
         if not row:
             raise RuntimeError(f"чат {username} не знайдено в «{DM_FOLDER_TEXTS[folder][0]}»")
-        d.click(*row["center"])
+        humanize.tap(d, row["bounds"])
         time.sleep(random.uniform(2.5, 5.0))   # людина спершу читає
         if folder == "requests":
             accept = _wait(d, timeout=timeout, text=DM_ACCEPT_TEXTS)
@@ -922,6 +946,7 @@ def _comment_rows(xml: str) -> list[dict[str, Any]]:
             "age_minutes": parse_age_minutes(header[len(author):]),
             "reply_count": int(count.group(1)) if count else 0,
             "reply_center": _center(reply_btn.attrib["bounds"]),
+            "reply_bounds": reply_btn.attrib["bounds"],
             "full": (box[3] - box[1]) >= full * 0.6,
         })
     return out
@@ -1016,7 +1041,7 @@ def threads_comments_reply(d: u2.Device, items: list[dict[str, Any]], timeout: f
             row = _find_comment_row(d, item)
             if not row:
                 raise RuntimeError(f"коментар {author} не знайдено в «Розмовах»")
-            d.click(*row["reply_center"])
+            humanize.tap(d, row["reply_bounds"])
             field = _wait(d, timeout=timeout, resource_id="new_thread_screen_composer")
             if not field:
                 raise RuntimeError("вікно відповіді не відкрилось (new_thread_screen_composer)")

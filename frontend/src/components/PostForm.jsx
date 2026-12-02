@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchAccounts } from '../api/socialAccounts';
 import { fetchJobTemplate, validatePost } from '../api/posts';
+import { fetchCommentTopics } from '../api/telegram';
 import PostValidation from './PostValidation';
 import PostPhotos from './PostPhotos';
 
@@ -12,12 +13,16 @@ function toLocalDateTime(value) {
   return localDate.toISOString().slice(0, 16);
 }
 
-export default function PostForm({ onCreate, onSave, post, onCancel, autoFocus = false }) {
+// `initial` ({ text, images }) - заготовка для нового поста, напр. перенесеного з Telegram.
+export default function PostForm({ onCreate, onSave, post, onCancel, initial, autoFocus = false }) {
   const [text, setText] = useState('');
   // Перевіряти за шаблоном вакансії. Вимкнено - пост не вакансія (про життя,
   // опитування): шаблон не вимагається, заборонені слова діють завжди.
   const [useTemplate, setUseTemplate] = useState(true);
   const [images, setImages] = useState([]);
+  // Тип поста: '' - визначається за ключовими словами.
+  const [postType, setPostType] = useState('');
+  const [types, setTypes] = useState([]);
   const [scheduledAt, setScheduledAt] = useState('');
   const [accounts, setAccounts] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
@@ -32,15 +37,17 @@ export default function PostForm({ onCreate, onSave, post, onCancel, autoFocus =
   useEffect(() => {
     fetchAccounts().then(setAccounts).catch(() => setAccounts([]));
     fetchJobTemplate().then(setTemplate).catch(() => setTemplate(null));
+    fetchCommentTopics().then((list) => setTypes(list.filter((t) => t.enabled !== false))).catch(() => {});
   }, []);
 
   useEffect(() => {
-    setText(post?.text || '');
+    setText(post?.text ?? initial?.text ?? '');
     setUseTemplate(post ? post.jobTemplate !== false : true);
-    setImages(post?.images || []);
+    setImages(post?.images ?? initial?.images ?? []);
+    setPostType(post?.postType || '');
     setScheduledAt(toLocalDateTime(post?.scheduledAt));
     setSelectedIds([]);
-  }, [post]);
+  }, [post, initial]);
 
   // Жива перевірка правил Threads (з паузою, щоб не смикати API на кожну літеру).
   const linkedIds = isEditing
@@ -101,6 +108,7 @@ export default function PostForm({ onCreate, onSave, post, onCancel, autoFocus =
       text,
       images,
       jobTemplate: useTemplate,
+      postType,
       scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
     };
 
@@ -115,6 +123,7 @@ export default function PostForm({ onCreate, onSave, post, onCancel, autoFocus =
         setText('');
         setUseTemplate(true);
         setImages([]);
+        setPostType('');
         setScheduledAt('');
         setSelectedIds([]);
       }
@@ -172,6 +181,22 @@ export default function PostForm({ onCreate, onSave, post, onCancel, autoFocus =
               Короткий шаблон
             </button>
           )}
+        </span>
+      </label>
+
+      <label className="field">
+        <span className="field-label">Тип поста</span>
+        <select value={postType} onChange={(e) => setPostType(e.target.value)}>
+          <option value="">Авто (за ключовими словами)</option>
+          {types.map((t) => (
+            <option key={t._id} value={t.name}>
+              {t.name}
+              {t.avoid ? ' (не коментувати)' : ''}
+            </option>
+          ))}
+        </select>
+        <span className="post-field-hint">
+          Від типу залежать відповіді на коментарі під цим постом. Типи додаються в Telegram, вкладка «Шаблони».
         </span>
       </label>
 

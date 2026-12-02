@@ -22,6 +22,8 @@ const {
   getChat,
   listPosts,
   listComments,
+  importPost,
+  setPostTopic,
   sendComment,
   joinChat,
 } = require("../controllers/telegramController");
@@ -29,6 +31,7 @@ const {
 const auto = require("../controllers/telegramAutoCommentController");
 const reply = require("../controllers/telegramAutoReplyController");
 const limits = require("../controllers/telegramLimitsController");
+const broadcast = require("../controllers/telegramBroadcastController");
 
 const router = express.Router();
 
@@ -54,6 +57,8 @@ router.get("/accounts/:id/chats", listChats);
 router.post("/accounts/:id/join", joinChat);
 router.get("/accounts/:id/chats/:chatId", getChat);
 router.get("/accounts/:id/chats/:chatId/posts", listPosts);
+router.post("/accounts/:id/chats/:chatId/posts/:postId/import", importPost);
+router.put("/accounts/:id/chats/:chatId/posts/:postId/topic", setPostTopic);
 router
   .route("/accounts/:id/chats/:chatId/posts/:postId/comments")
   .get(listComments)
@@ -96,6 +101,21 @@ router.post("/auto-comment/:taskId/run", auto.runTask);
 router.post("/auto-comment/:taskId/replan", auto.replanTask);
 router.get("/auto-comment/:taskId/logs", auto.taskLogs);
 
+// ---------- periodic messages in chats (broadcast) ----------
+router.get("/broadcast/status", broadcast.status);
+router.post("/broadcast/validate", broadcast.validate);
+router.post("/accounts/:id/check-links", broadcast.checkLinks);
+router
+  .route("/accounts/:id/broadcast")
+  .get(broadcast.listTasks)
+  .post(broadcast.createTask);
+router
+  .route("/broadcast/:taskId")
+  .put(broadcast.updateTask)
+  .delete(broadcast.deleteTask);
+router.post("/broadcast/:taskId/run", broadcast.runTask);
+router.get("/broadcast/:taskId/logs", broadcast.taskLogs);
+
 // ---------- auto-replies to private messages ----------
 router.get("/auto-reply/status", reply.status);
 router.post("/auto-reply/test", reply.testRules);
@@ -110,5 +130,6 @@ router
   .put(reply.updateSettings);
 router.get("/accounts/:id/auto-reply/logs", reply.logs);
 router.get("/accounts/:id/auto-reply/stats", reply.stats);
+router.get("/accounts/:id/inbox-actions", reply.inboxActions);
 
 module.exports = router;

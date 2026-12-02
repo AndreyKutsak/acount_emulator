@@ -131,3 +131,31 @@ exports.revealPassword = async (req, res, next) => {
     next(err);
   }
 };
+
+const AUTH_STATUSES = ["unknown", "authorized", "failed", "blocked"];
+
+// PATCH /:id/auth-status — оновити статус авторизації акаунта (викликається
+// сценаріями Android-моста, коли на екрані з'явився певний елемент).
+exports.setAuthStatus = async (req, res, next) => {
+  try {
+    const { authStatus, authError } = req.body;
+    if (!AUTH_STATUSES.includes(authStatus)) {
+      return res
+        .status(400)
+        .json({ message: `authStatus має бути одним із: ${AUTH_STATUSES.join(", ")}` });
+    }
+    const account = await SocialAccount.findByIdAndUpdate(
+      req.params.id,
+      {
+        authStatus,
+        authCheckedAt: new Date(),
+        authError: authStatus === "authorized" ? "" : String(authError || ""),
+      },
+      { new: true },
+    );
+    if (!account) return res.status(404).json({ message: "Account not found" });
+    res.json(toSafeAccount(account));
+  } catch (err) {
+    next(err);
+  }
+};

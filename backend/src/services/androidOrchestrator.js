@@ -17,6 +17,9 @@
 //
 // runQueue([...]) робить це послідовно для списку акаунтів — один емулятор за раз.
 
+const { execFile } = require("child_process");
+const { promisify } = require("util");
+const execFileAsync = promisify(execFile);
 const SocialAccount = require("../models/SocialAccount");
 const emulator = require("./emulatorService");
 const bridge = require("./androidBridgeService");
@@ -149,6 +152,28 @@ async function stopOtherProfiles(keepId, log) {
   log.push({ step: "stopOther", ok: false, error: "не всі емулятори зупинились вчасно" });
 }
 
+const START_ATTEMPTS = 2;
+
+// На Windows після збою може лишитись qemu-процес без emulator.exe, який тримає
+// файли AVD і не дає профілю стартувати. Вбиваємо лише процеси з AVD цього профілю
+// (аргумент "@mf_<id>", як у ManyFaces _avd_name).
+async function killOrphanQemu(profileId) {
+  if (process.platform !== "win32") return;
+  const avd = `@mf_${String(profileId).replace(/-/g, "").slice(0, 20)}`;
+  if (!/^@mf_[A-Za-z0-9]+$/.test(avd)) return;
+  const script =
+    `Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'qemu-system*' -and $_.CommandLine -like '*${avd} *' } | ` +
+    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }";
+  try {
+    const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      timeout: 20000,
+    });
+    if (stdout.trim()) console.warn(`[orchestrator] вбито осиротілий qemu ${avd}: PID ${stdout.trim().split(/\s+/).join(", ")}`);
+  } catch (err) {
+    console.warn(`[orchestrator] очищення qemu для ${avd} не вдалось: ${err.message}`);
+  }
+}
+
 // Переконатись, що профіль запущений, і повернути його серіал.
 // Повертає { serial, started } — started=true, якщо ми його щойно підняли.
 async function ensureProfileRunning(profileId) {
@@ -170,12 +195,25 @@ async function ensureProfileRunning(profileId) {
     );
   }
 
-  const before = await serials();
-  await emulator.startProfile(profileId);
-  if ((await findProfile(profileId)).serial !== undefined) {
-    return { serial: await waitForProfileSerial(profileId), started: true };
+  // Одна повторна спроба: збій старту часто викликають залишки попереднього запуску.
+  let lastErr;
+  for (let attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
+    // ManyFaces вважає профіль зупиненим, тож будь-який qemu з його AVD - осиротілий.
+    await killOrphanQemu(profileId);
+    const before = await serials();
+    try {
+      await emulator.startProfile(profileId);
+      if ((await findProfile(profileId)).serial !== undefined) {
+        return { serial: await waitForProfileSerial(profileId), started: true };
+      }
+      return { serial: await waitForNewSerial(before), started: true };
+    } catch (err) {
+      lastErr = err;
+      console.error(`[orchestrator] старт профілю ${profileId}, спроба ${attempt}/${START_ATTEMPTS}: ${err.message}`);
+      if (attempt < START_ATTEMPTS) await sleep(5000);
+    }
   }
-  return { serial: await waitForNewSerial(before), started: true };
+  throw lastErr;
 }
 
 // Застосувати профіль маскування цього акаунта (best-effort — не валимо весь

@@ -9,6 +9,8 @@ const postAccountSchema = new mongoose.Schema(
       default: 'pending',
     },
     publishedAt: { type: Date, default: null },
+    // Причина останньої невдачі публікації (порожньо, якщо все гаразд).
+    lastError: { type: String, default: '' },
     postUrl: { type: String, default: '' },
     views: { type: Number, default: 0 },
     likes: { type: Number, default: 0 },
@@ -27,6 +29,9 @@ const postSchema = new mongoose.Schema(
     // Перевіряти за шаблоном вакансії (threadsJobTemplate). false - пост не вакансія
     // («про життя», опитування): шаблон не вимагається; заборонені слова діють завжди.
     jobTemplate: { type: Boolean, default: true },
+    // Тип поста (назва з «Типів постів»: вакансія, політика...). Від нього залежать
+    // відповіді на коментарі. Порожньо - визначається за ключовими словами.
+    postType: { type: String, default: '', trim: true },
     scheduledAt: { type: Date, default: null },
     accounts: { type: [postAccountSchema], default: [] },
   },

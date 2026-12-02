@@ -13,6 +13,7 @@ import {
 import { errorMessage } from '../api/client';
 import { formatDate } from './StatusBadge';
 import { RulesCard, LogCard, StatsCard } from './AutoReplyParts';
+import { GroupReplyDmCard, AutoJoinCard, InboxActionsLog } from './TelegramInboxActions';
 
 const telegramApi = {
   fetchRules: fetchAutoReplyRules,
@@ -103,7 +104,7 @@ function SettingsCard({ accountId }) {
   return (
     <div className="card">
       <div className="card-title" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-        <span style={{ flex: 1 }}>Автовідповідач</span>
+        <span style={{ flex: 1 }}>Автовідповідь на особисті повідомлення</span>
         <button
           className={`btn${data.settings.enabled ? ' btn-danger' : ' btn-primary'}`}
           disabled={saving}
@@ -210,6 +211,9 @@ export default function TelegramAutoReplyPanel({ accounts }) {
       </div>
       {accountId && (
         <>
+          <GroupReplyDmCard accountId={accountId} />
+          <AutoJoinCard accountId={accountId} />
+          <InboxActionsLog accountId={accountId} />
           <SettingsCard accountId={accountId} />
           <RulesCard api={telegramApi} accountId={accountId} accounts={accounts} />
           <StatsCard api={telegramApi} accountId={accountId} onCategory={setCategory} />

@@ -1,11 +1,14 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+import RuntimeGate from './components/RuntimeGate.jsx';
 import './index.css';
 import './redesign.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    <RuntimeGate>
+      <App />
+    </RuntimeGate>
   </React.StrictMode>
 );

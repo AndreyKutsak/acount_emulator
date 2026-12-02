@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeepSeek чат</title>
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body>
+  <header class="top">
+    <h1>DeepSeek</h1>
+    <span id="status" class="status" role="status">Перевіряю акаунт…</span>
+    <button id="new-chat" class="ghost" type="button">Нова розмова</button>
+  </header>
+
+  <main id="log" class="log" aria-live="polite">
+    <section id="setup" class="setup" hidden>
+      <h2>Потрібен вхід у DeepSeek</h2>
+      <p>Розширення бере токен із вашої сесії на chat.deepseek.com. Увійдіть там і надішліть будь-яке повідомлення, після цього натисніть «Перевірити знову».</p>
+      <div class="row">
+        <a class="btn" href="https://chat.deepseek.com/" target="_blank" rel="noopener">Відкрити chat.deepseek.com</a>
+        <button id="recheck" class="ghost" type="button">Перевірити знову</button>
+      </div>
+    </section>
+    <p id="empty" class="empty" hidden>Напишіть запитання нижче. Enter надсилає, Shift+Enter переносить рядок.</p>
+  </main>
+
+  <form id="composer" class="composer">
+    <textarea id="prompt" rows="1" placeholder="Повідомлення для DeepSeek" aria-label="Повідомлення"></textarea>
+    <div class="bar">
+      <label class="toggle"><input type="checkbox" id="opt-think"><span>Глибоке мислення</span></label>
+      <label class="toggle"><input type="checkbox" id="opt-search"><span>Пошук в інтернеті</span></label>
+      <select id="opt-model" aria-label="Модель">
+        <option value="default">Швидка</option>
+        <option value="expert">Експертна</option>
+      </select>
+      <button id="send" class="send" type="submit">Надіслати</button>
+    </div>
+  </form>
+
+  <script type="module" src="chat.js"></script>
+</body>
+</html>

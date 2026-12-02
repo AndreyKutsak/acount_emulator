@@ -25,6 +25,32 @@ const TelegramAutoReplyLog = require("../models/TelegramAutoReplyLog");
 const telegramService = require("./telegramService");
 const matcher = require("./autoReplyMatcher");
 const limits = require("./telegramLimits");
+const inbox = require("./telegramInbox");
+
+// How often the queue of private messages to group repliers and channel joins
+// (telegramInbox.js) is looked at.
+const QUEUE_MS = 10 * 1000;
+// Dialogs looked through for missed replies in groups.
+const SWEEP_GROUP_DIALOGS = 100;
+
+// Log category of the "already subscribed" answer (account.autoJoin.alreadyText).
+const ALREADY_CATEGORY = "Уже подписана";
+
+// The worker is needed when any of the three is on.
+const WORKER_FILTER = {
+  authStatus: "authorized",
+  $or: [
+    { "autoReply.enabled": true },
+    { "groupReplyDm.enabled": true },
+    { "autoJoin.enabled": true },
+  ],
+};
+
+function listensToGroups(account) {
+  return Boolean(
+    account?.groupReplyDm?.enabled || (account?.autoJoin?.enabled && account.autoJoin.fromGroupReplies),
+  );
+}
 
 const ENABLED =
   process.env.SCHEDULER_ENABLED !== "false" &&
@@ -120,6 +146,65 @@ class Worker {
     this.lastSweepAt = null;
     this.lastError = null;
     this.stopped = false;
+    // Latest copy of the account (settings), refreshed on every reconcile.
+    this.account = null;
+    // Queue of telegramInbox.js: private messages to group repliers, joins.
+    this.inputPeers = new Map(); // action id -> InputPeer of the person
+    this.queueTimer = null;
+    this.queueBusy = false;
+    this.nextJoinAt = 0;
+  }
+
+  startQueue() {
+    if (this.queueTimer) return;
+    this.queueTimer = setInterval(
+      () => this.runQueue().catch((err) => this.fail("queue", err)),
+      QUEUE_MS,
+    );
+    this.queueTimer.unref?.();
+  }
+
+  // Private messages that are due, then at most one join or one leave of a
+  // channel joined earlier (with a pause between them), each after the other on
+  // this account's connection.
+  async runQueue() {
+    if (this.queueBusy || this.stopped) return;
+    this.queueBusy = true;
+    try {
+      const account = await this.loadAccount();
+      if (!account || account.authStatus !== "authorized") return;
+      this.account = account;
+      const { dms, join, leave } = await inbox.dueActions(account);
+      const channelTurn = Date.now() >= this.nextJoinAt;
+      if (!dms.length && !((join || leave) && channelTurn)) return;
+      await telegramService.withClient(account, async (client) => {
+        const settings = account.autoReply;
+        const say = async (c, peer, text, index) => {
+          if (index > 0) await sleep(secondsToMs(1, 3));
+          await c.invoke(new Api.account.UpdateStatus({ offline: false })).catch(() => {});
+          await this.type(c, peer, typingDurationMs(text, settings));
+          await c.sendMessage(peer, telegramService.textMessage(text));
+        };
+        for (const doc of dms) {
+          if (this.stopped) return;
+          await inbox.sendGroupDm(account, client, doc, { inputPeers: this.inputPeers, say });
+        }
+        // One join or one leave per turn, with the join pause after either.
+        if (!channelTurn || this.stopped) return;
+        const gap = account.autoJoin;
+        if (join) {
+          const done = await inbox.runJoin(account, join);
+          if (done.status !== "pending") {
+            this.nextJoinAt = Date.now() + inbox.randomMs(gap.gapMinSec, gap.gapMaxSec);
+          }
+        } else if (leave) {
+          await inbox.runLeave(account, leave);
+          this.nextJoinAt = Date.now() + inbox.randomMs(gap.gapMinSec, gap.gapMaxSec);
+        }
+      });
+    } finally {
+      this.queueBusy = false;
+    }
   }
 
   async loadAccount() {
@@ -151,6 +236,8 @@ class Worker {
 
   stop() {
     this.stopped = true;
+    clearInterval(this.queueTimer);
+    this.queueTimer = null;
     this.detach();
     for (const state of this.peers.values()) clearTimeout(state.timer);
     this.peers.clear();
@@ -164,9 +251,25 @@ class Worker {
 
   async onMessage(event) {
     const message = event.message;
-    if (!event.isPrivate || !message || message.out) return;
-    if (message.className !== "Message") return;
+    if (!message || message.out || message.className !== "Message") return;
+    const account = this.account;
+    if (!event.isPrivate) {
+      // Only replies to the account's own messages (Telegram marks them as
+      // mentions) in groups, not channel posts.
+      if (!message.mentioned || !message.replyTo || message.post || !listensToGroups(account)) return;
+      this.lastEventAt = new Date();
+      await inbox.handleGroupMessage(account, message, {
+        inputPeers: this.inputPeers,
+        catchUpHours: account.autoReply?.catchUpHours,
+      });
+      return;
+    }
     this.lastEventAt = new Date();
+    if (String(message.senderId) === SERVICE_USER_ID) return;
+    if (account?.autoJoin?.enabled) {
+      inbox.handlePrivateMessage(account, message).catch((err) => this.fail("join", err));
+    }
+    if (account && !account.autoReply?.enabled) return;
     this.enqueue(String(message.senderId), message);
   }
 
@@ -275,9 +378,26 @@ class Worker {
           })
         ).map(String),
       );
-      const { category, candidates, match } = matcher.classify(rules, incomingText, {
-        skipRuleIds: usedRules,
-      });
+      // Links only to channels the account was already in: "already subscribed"
+      // instead of the rules (sent also to people answered before).
+      const alreadyParts = await inbox
+        .alreadySubscribedReply(account, incomingText, new Date(batch[0].date * 1000))
+        .catch((err) => {
+          this.fail("already", err);
+          return null;
+        });
+      const classified = alreadyParts
+        ? {
+            category: ALREADY_CATEGORY,
+            candidates: [],
+            match: {
+              rule: { _id: null, name: ALREADY_CATEGORY, action: "reply", replies: [account.autoJoin.alreadyText] },
+              matchedKeywords: [],
+              category: ALREADY_CATEGORY,
+            },
+          }
+        : matcher.classify(rules, incomingText, { skipRuleIds: usedRules });
+      const { category, candidates, match } = classified;
       log.category = category;
       log.categories = [...new Set(candidates.map((c) => c.category))];
 
@@ -350,7 +470,7 @@ class Worker {
         for (let i = 0; i < parts.length; i += 1) {
           if (i > 0) await sleep(secondsToMs(1, 3));
           await this.type(client, peer, typingDurationMs(parts[i], settings));
-          await client.sendMessage(peer, { message: parts[i], parseMode: false });
+          await client.sendMessage(peer, telegramService.textMessage(parts[i]));
           await limits.record(account, { ...op, texts: [parts[i]] });
         }
       } catch (err) {
@@ -363,10 +483,12 @@ class Worker {
         });
       }
 
-      await TelegramAutoReplyRule.updateOne(
-        { _id: match.rule._id },
-        { $inc: { usageCount: 1 }, $set: { lastUsedAt: new Date() } },
-      );
+      if (match.rule._id) {
+        await TelegramAutoReplyRule.updateOne(
+          { _id: match.rule._id },
+          { $inc: { usageCount: 1 }, $set: { lastUsedAt: new Date() } },
+        );
+      }
       await TelegramAutoReplyLog.create({
         ...log,
         replyText: parts.join("\n---\n"),
@@ -399,10 +521,26 @@ class Worker {
     this.lastSweepAt = new Date();
     if (!hours) return;
     const notBefore = Date.now() - hours * 3600 * 1000;
+    const groups = listensToGroups(account);
     await telegramService.withClient(account, async (client) => {
-      const dialogs = await client.getDialogs({ limit: SWEEP_DIALOGS });
+      const dialogs = await client.getDialogs({ limit: groups ? SWEEP_GROUP_DIALOGS : SWEEP_DIALOGS });
       for (const dialog of dialogs) {
+        // Replies to the account's messages in groups that came while offline.
+        const mentions = dialog.dialog?.unreadMentionsCount || 0;
+        if (groups && !dialog.isUser && mentions > 0) {
+          await inbox
+            .sweepMentions(account, client, dialog, { inputPeers: this.inputPeers, catchUpHours: hours })
+            .catch((err) => this.fail("mentions", err));
+          continue;
+        }
         if (!dialog.isUser || !dialog.unreadCount || dialog.message?.out) continue;
+        // Links in unread private messages when there are no auto-replies.
+        if (!account.autoReply.enabled) {
+          if (account.autoJoin?.enabled && dialog.message && dialog.date * 1000 >= notBefore) {
+            await inbox.handlePrivateMessage(account, dialog.message).catch((err) => this.fail("join", err));
+          }
+          continue;
+        }
         if (dialog.date * 1000 < notBefore) continue;
         const peerId = String(dialog.entity?.id ?? "");
         if (!peerId || peerId === SERVICE_USER_ID) continue;
@@ -414,6 +552,9 @@ class Worker {
         for (const message of messages.reverse()) {
           if (message.className !== "Message" || message.out) continue;
           if (message.date * 1000 < notBefore) continue;
+          if (account.autoJoin?.enabled) {
+            await inbox.handlePrivateMessage(account, message).catch((err) => this.fail("join", err));
+          }
           this.enqueue(peerId, message, account.autoReply);
         }
       }
@@ -439,10 +580,7 @@ async function reconcile() {
   if (reconciling) return;
   reconciling = true;
   try {
-    const accounts = await TelegramAccount.find({
-      "autoReply.enabled": true,
-      authStatus: "authorized",
-    });
+    const accounts = await TelegramAccount.find(WORKER_FILTER);
     const wanted = new Set(accounts.map((a) => String(a._id)));
 
     for (const [id, worker] of workers) {
@@ -459,6 +597,8 @@ async function reconcile() {
         worker = new Worker(id);
         workers.set(id, worker);
       }
+      worker.account = account;
+      worker.startQueue();
       try {
         const attachedNow = await worker.attach(account);
         if (attachedNow || !worker.lastSweepAt || Date.now() - worker.lastSweepAt >= SWEEP_MS) {

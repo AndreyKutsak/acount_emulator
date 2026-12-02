@@ -14,6 +14,8 @@ Android automation bridge — HTTP API поверх uiautomator2.
     GET  /device/check?serial=…       — чи пристрій готовий (авторизований, Threads встановлено)
     GET  /info                        — інфо про пристрій
     POST /app/install  {source}       — встановити APK (локальний шлях або http-URL)
+    POST /media/upload?filename=…     — завантажити фото/відео з браузера в галерею пристрою
+    POST /media/push   {source}       — скопіювати фото/відео з локального шляху в галерею пристрою
     POST /app/start    {package}      — запустити застосунок
     POST /app/stop     {package}      — зупинити застосунок
     GET  /app/current                 — який застосунок на передньому плані
@@ -25,6 +27,15 @@ Android automation bridge — HTTP API поверх uiautomator2.
     POST /swipe        {direction}    — свайп up/down/left/right
     POST /behavior/threads-post   {text, publish?} — пост у Threads
     POST /behavior/threads-metrics {serial?}       — метрики останніх дописів
+    POST /workflow/record/start {name} — почати запис дій (tap/type/press/swipe/app_start)
+    POST /workflow/record/stop        — зупинити й зберегти у workflows/<name>.json
+    GET  /workflows, GET|PUT|DELETE /workflows/{name} — список / перегляд / правка сценарію
+    POST /workflow/play {name, vars, watch_seconds} — відтворити (паузи 0.5-3 с, випадкові
+                                        точки тапів у межах елемента) + правила «елемент → дія»
+                                        (див. workflow.py: вставка даних, set_status, add_account)
+    POST /agent/run {goal, steps?, model?} — AI-агент (Claude Haiku, DeepSeek через розширення Chrome або Colibrì) виконує завдання природною мовою
+    /deepseek/* — черга запитів до DeepSeek для розширення Chrome (див. deepseek_relay.py)
+    GET  /agent/status, POST /agent/stop   — журнал і зупинка агента
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
 """
@@ -34,17 +45,23 @@ import io
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Optional
 
 import uiautomator2 as u2
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 from pathlib import Path as _Path
 from pydantic import BaseModel
 
 import flows  # готові поведінки (threads_post, ...)
+import workflow  # запис/відтворення дій і правила «з'явився елемент -> дія»
+import agent_runner  # AI-агент (Claude Haiku або Colibrì), фоновий підпроцес
+import deepseek_relay  # черга запитів до DeepSeek через розширення Chrome (/deepseek/*)
 import device_profile  # профіль маскування пристрою (Шар A/Б)
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
@@ -52,6 +69,7 @@ HOST = os.environ.get("ANDROID_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ANDROID_BRIDGE_PORT", "8900"))
 
 app = FastAPI(title="Android automation bridge")
+app.include_router(deepseek_relay.router)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("bridge")
@@ -375,6 +393,7 @@ def app_install(body: InstallBody) -> dict[str, Any]:
 def app_start(body: PackageBody) -> dict[str, Any]:
     d = dev(body.serial)
     d.app_start(body.package, wait=True)
+    workflow.record(d, d.serial, "app_start", package=body.package)
     return {"started": body.package, "current": d.app_current()}
 
 
@@ -403,12 +422,15 @@ def tap_text(body: TapTextBody) -> dict[str, Any]:
     if not el.wait(timeout=body.timeout):
         raise HTTPException(404, f"element with text '{body.text}' not found")
     el.click()
+    workflow.record(d, d.serial, "tap", selector={"text": body.text})
     return {"tapped": body.text}
 
 
 @app.post("/tap")
 def tap(body: TapBody) -> dict[str, Any]:
-    dev(body.serial).click(body.x, body.y)
+    d = dev(body.serial)
+    d.click(body.x, body.y)
+    workflow.record(d, d.serial, "tap", x=body.x, y=body.y)
     return {"tapped": [body.x, body.y]}
 
 
@@ -421,18 +443,24 @@ def type_text(body: TypeBody) -> dict[str, Any]:
             raise HTTPException(404, f"field {body.resource_id} not found")
         el.click()
     d.send_keys(body.text, clear=body.clear)
+    workflow.record(d, d.serial, "type", text=body.text, clear=body.clear,
+                    selector={"resource_id": body.resource_id} if body.resource_id else None)
     return {"typed": body.text}
 
 
 @app.post("/press")
 def press(body: PressBody) -> dict[str, Any]:
-    dev(body.serial).press(body.key)
+    d = dev(body.serial)
+    d.press(body.key)
+    workflow.record(d, d.serial, "press", key=body.key)
     return {"pressed": body.key}
 
 
 @app.post("/swipe")
 def swipe(body: SwipeBody) -> dict[str, Any]:
-    dev(body.serial).swipe_ext(body.direction)
+    d = dev(body.serial)
+    d.swipe_ext(body.direction)
+    workflow.record(d, d.serial, "swipe", direction=body.direction)
     return {"swiped": body.direction}
 
 
@@ -556,6 +584,159 @@ def behavior_threads_dm_send(body: DmSendBody) -> dict[str, Any]:
     return _run_behavior("threads_dm_send", d, flows.threads_dm_send,
                          [i.model_dump() if hasattr(i, "model_dump") else i.dict() for i in body.items])
 
+# --------------------------------- запис, сценарії та правила (workflow) ----
+class RecordStartBody(BaseModel):
+    name: str
+    serial: Optional[str] = None
+
+
+class RecordStopBody(BaseModel):
+    serial: Optional[str] = None
+    save: bool = True
+
+
+class WorkflowBody(BaseModel):
+    steps: list[dict[str, Any]] = []
+    rules: list[dict[str, Any]] = []
+
+
+class PlayBody(BaseModel):
+    name: Optional[str] = None            # збережений сценарій...
+    steps: Optional[list[dict[str, Any]]] = None   # ...або кроки прямо в запиті
+    rules: list[dict[str, Any]] = []
+    vars: dict[str, Any] = {}             # значення для {{змінних}} (логін, пароль, статус…)
+    watch_seconds: float = 0              # >0: після кроків стежити за правилами
+    serial: Optional[str] = None
+
+
+def _wf_call(fn, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except (ValueError, workflow.MissingVar) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/workflow/record/start")
+def workflow_record_start(body: RecordStartBody) -> dict[str, Any]:
+    """Почати запис: далі кожен /tap, /type, /press, /swipe, /app/start пишеться кроком."""
+    d = dev(body.serial)
+    return _wf_call(workflow.record_start, body.name, d.serial)
+
+
+@app.get("/workflow/record/status")
+def workflow_record_status(serial: Optional[str] = None) -> dict[str, Any]:
+    return workflow.record_status(serial or DEFAULT_SERIAL)
+
+
+@app.post("/workflow/record/stop")
+def workflow_record_stop(body: Optional[RecordStopBody] = None) -> dict[str, Any]:
+    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    return _wf_call(workflow.record_stop, serial, body.save if body else True)
+
+
+@app.get("/workflows")
+def workflows_list() -> dict[str, Any]:
+    return {"workflows": workflow.list_workflows()}
+
+
+@app.get("/workflows/{name}")
+def workflows_get(name: str) -> dict[str, Any]:
+    return _wf_call(workflow.load_workflow, name)
+
+
+@app.put("/workflows/{name}")
+def workflows_put(name: str, body: WorkflowBody) -> dict[str, Any]:
+    """Зберегти/відредагувати сценарій вручну (додати правила, замінити текст на {{vars}})."""
+    return _wf_call(workflow.save_workflow, name, {"steps": body.steps, "rules": body.rules})
+
+
+@app.delete("/workflows/{name}")
+def workflows_delete(name: str) -> dict[str, Any]:
+    _wf_call(workflow.delete_workflow, name)
+    return {"deleted": name}
+
+
+@app.post("/workflow/play")
+def workflow_play(body: PlayBody) -> dict[str, Any]:
+    """Відтворити сценарій (з паузами 0.5-3 с і випадковими точками тапів) та, за
+    потреби, стежити за правилами. Виконується ексклюзивно на пристрої."""
+    if body.name:
+        wf = _wf_call(workflow.load_workflow, body.name)
+        if body.rules:
+            wf["rules"] = body.rules
+    elif body.steps is not None or body.rules:
+        wf = {"steps": body.steps or [], "rules": body.rules}
+    else:
+        raise HTTPException(400, "потрібен name або steps/rules")
+    d = dev(body.serial)
+    log.info("workflow_play serial=%s name=%s steps=%d rules=%d", d.serial, body.name,
+             len(wf.get("steps", [])), len(wf.get("rules", [])))
+    return _run_behavior("workflow_play", d, workflow.play, wf, body.vars, body.watch_seconds)
+
+# ------------------------------- AI-агент (Claude Haiku або Colibrì) ----
+class AgentRunBody(BaseModel):
+    goal: str
+    steps: int = 60               # максимум кроків агента (1-60)
+    model: Optional[str] = None   # claude-... або модель Colibrì; інакше AGENT_MODEL з automation/.env
+    mode: str = "ui"              # ui - лише розмітка екрана; vision - скриншоти (mobile_agent.py)
+    data: Optional[dict[str, Any]] = None   # дані для полів за плейсхолдерами (лише mode=ui)
+    finish_after_fill: bool = False         # завершити, щойно всі дані вписані й перевірені
+    apps: Optional[list[str]] = None        # пакети, у які дозволено вводити текст (mode=ui)
+    serial: Optional[str] = None
+
+
+@app.post("/agent/run")
+def agent_run(body: AgentRunBody) -> dict[str, Any]:
+    """Запустити агента у фоні. Пристрій зайнятий, доки агент працює (як і для поведінок)."""
+    missing = agent_runner.available(body.mode)
+    if missing:
+        raise HTTPException(503, missing)
+    if not body.goal.strip():
+        raise HTTPException(400, "goal обов'язковий")
+    d = dev(body.serial)
+    with _behavior_guard:
+        lk = _behavior_locks.setdefault(d.serial, threading.Lock())
+    if not lk.acquire(blocking=False):
+        raise HTTPException(409, f"device {d.serial} is busy with another behavior")
+    try:
+        job = agent_runner.start(d.serial, body.goal, body.steps, body.model, on_done=lk.release,
+                                 mode=body.mode, data=body.data, apps=body.apps,
+                                 finish_after_fill=body.finish_after_fill)
+    except RuntimeError as exc:
+        lk.release()
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        lk.release()
+        raise HTTPException(400, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        lk.release()
+        log.exception("agent_run failed to start")
+        raise HTTPException(400, f"agent_run: {exc}")
+    log.info("agent_run start serial=%s steps=%d goal=%r", d.serial, job.steps, body.goal[:80])
+    return job.view()
+
+
+@app.get("/agent/status")
+def agent_status(serial: Optional[str] = None) -> dict[str, Any]:
+    st = agent_runner.status(serial or DEFAULT_SERIAL)
+    return st or {"running": False, "idle": True, "ready": agent_runner.available() is None,
+                  "hint": agent_runner.available()}
+
+
+@app.get("/agent/models")
+def agent_models() -> dict[str, Any]:
+    """Моделі для виконання промпту: Claude (якщо є ключ у automation/.env) і ті, що обслуговує Colibrì."""
+    import local_llm
+    return local_llm.available_models()
+
+
+@app.post("/agent/stop")
+def agent_stop(body: Optional[SerialBody] = None) -> dict[str, Any]:
+    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    return {"stopped": agent_runner.stop(serial)}
+
 
 # ----------------------------------------- профіль маскування пристрою ----
 class DeviceProfileBody(BaseModel):
@@ -637,6 +818,57 @@ class MediaBody(BaseModel):
     source: str                    # локальний шлях на хості моста (фото/відео)
     serial: Optional[str] = None
     dest_dir: Optional[str] = None
+
+
+_MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".bmp",
+    ".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm", ".avi",
+}
+
+
+@app.post("/media/upload")
+async def media_upload(
+    request: Request,
+    filename: str,
+    serial: Optional[str] = None,
+) -> dict[str, Any]:
+    """Прийняти файл із браузера потоком і додати його в галерею пристрою."""
+    raw_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    ext = _Path(raw_name).suffix.lower()
+    if ext not in _MEDIA_EXTENSIONS:
+        raise HTTPException(400, f"непідтримуваний тип файлу: {ext or raw_name}")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", _Path(raw_name).stem).strip("._-")[:80]
+    safe_name = f"{stem or 'media'}{ext}"
+
+    temp_dir = _Path(tempfile.mkdtemp(prefix="android-media-"))
+    media_path = temp_dir / safe_name
+    size = 0
+    try:
+        with media_path.open("wb") as output:
+            async for chunk in request.stream():
+                if chunk:
+                    output.write(chunk)
+                    size += len(chunk)
+        if not size:
+            raise HTTPException(400, "порожній файл")
+
+        result = await run_in_threadpool(
+            device_profile.push_media,
+            serial or DEFAULT_SERIAL,
+            str(media_path),
+        )
+        if not result.get("ok"):
+            raise HTTPException(400, result.get("error") or "media upload failed")
+        return {**result, "name": safe_name, "size": size}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"media upload: {exc}") from exc
+    finally:
+        try:
+            shutil.rmtree(temp_dir)
+        except OSError:
+            log.exception("could not remove temporary media upload directory %s", temp_dir)
 
 
 @app.post("/media/push")

@@ -159,6 +159,17 @@ module.exports = {
       timeoutMs: 180000,
     }),
 
+  // --- AI-агент (ui_agent.py у мосту) ---
+  // data - значення для полів за підказками (email, password, first_name, code, ...); apps - пакети,
+  // у які дозволено вводити текст. -> стан запуску (started - мітка, за якою стеження відрізняє його від попереднього).
+  agentRun: ({ goal, steps, model, data, apps, serial, finishAfterFill }) =>
+    call("POST", "/agent/run", {
+      body: { goal, steps, model, mode: "ui", data, apps, serial, finish_after_fill: finishAfterFill },
+    }),
+  // -> { running, returncode, started, log: [...], ... } або { idle: true }, якщо запусків ще не було
+  agentStatus: (serial) => call("GET", "/agent/status", { query: { serial } }),
+  agentStop: (serial) => call("POST", "/agent/stop", { body: { serial } }),
+
   // --- бінарне / дерево ---
   screenshot: (serial) => call("GET", "/screenshot", { query: { serial }, raw: "buffer" }),
   hierarchy: (serial) => call("GET", "/hierarchy", { query: { serial }, raw: "text" }),

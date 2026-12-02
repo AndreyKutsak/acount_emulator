@@ -121,6 +121,7 @@ async function publishToAccount(post, account, entry) {
         if (publishReal) {
           entry.status = "published";
           entry.publishedAt = new Date();
+          entry.lastError = "";
           await post.save();
           await recordAuthResult(account, true, null);
           // Статистика, знята в тому ж сеансі; пост уже збережено як published.
@@ -219,6 +220,7 @@ async function publishToAccount(post, account, entry) {
       err.message,
     );
     entry.status = "failed";
+    entry.lastError = String(err.message || "").slice(0, 500);
     await post.save();
     await recordAuthResult(account, false, err).catch(() => {});
     // On failure still rest the account briefly so a broken selector doesn't turn

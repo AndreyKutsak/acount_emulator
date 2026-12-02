@@ -5,9 +5,15 @@ import {
   fetchTelegramPosts,
   fetchTelegramComments,
   sendTelegramComment,
+  importTelegramPost,
+  setTelegramPostTopic,
+  fetchCommentTopics,
 } from '../api/telegram';
+import { createPost } from '../api/posts';
 import { errorMessage } from '../api/client';
 import { formatDate } from './StatusBadge';
+import Modal from './Modal';
+import PostForm from './PostForm';
 
 const POSTS_PAGE = 20;
 const COMMENTS_PAGE = 30;
@@ -219,6 +225,67 @@ function PostThread({ accountId, chatId, post, onSent }) {
   );
 }
 
+// Пост з Telegram -> форма поста Threads: текст і фото підтягуються, їх можна
+// змінити, обрати акаунти й час, після чого створюється звичайний запланований пост.
+function SendToThreads({ accountId, chat, post, onClose }) {
+  const [initial, setInitial] = useState(null);
+  const [error, setError] = useState(null);
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    importTelegramPost(accountId, chat.id, post.id)
+      .then((data) => !cancelled && setInitial(data))
+      .catch((err) => !cancelled && setError(errorMessage(err, 'Не вдалося завантажити пост')));
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, chat.id, post.id]);
+
+  const handleCreate = async (data) => {
+    setError(null);
+    try {
+      await createPost(data);
+      setDone(true);
+      return true;
+    } catch (err) {
+      setError(errorMessage(err, 'Не вдалося створити пост'));
+      return false;
+    }
+  };
+
+  return (
+    <Modal title={`У Threads: ${chat.title}`} onClose={onClose} className="post-editor-dialog">
+      {done ? (
+        <div>
+          <p>Пост додано в «Пости» і опублікується в обраний час.</p>
+          <div className="form-actions">
+            <button className="btn btn-primary" onClick={onClose}>
+              Готово
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {error && <p className="error">{error}</p>}
+          {!initial ? (
+            !error && <p className="muted">Завантаження поста й фото...</p>
+          ) : (
+            <>
+              {initial.skippedMedia > 0 && (
+                <p className="muted" style={{ fontSize: 12.5 }}>
+                  Пропущено медіа, окрім фото: {initial.skippedMedia}
+                </p>
+              )}
+              <PostForm initial={initial} onCreate={handleCreate} onCancel={onClose} />
+            </>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function ChatNote({ chat, info }) {
   if (chat.type === 'channel') {
     const linked = info?.linkedChat;
@@ -247,6 +314,11 @@ function ChatNote({ chat, info }) {
 function ChatPosts({ accountId, chat }) {
   const [info, setInfo] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+  const [threadsPost, setThreadsPost] = useState(null);
+  const [topics, setTopics] = useState([]);
+  useEffect(() => {
+    fetchCommentTopics().then((list) => setTopics(list.filter((t) => t.enabled !== false))).catch(() => {});
+  }, []);
   const posts = usePagedList(
     (offsetId) => fetchTelegramPosts(accountId, chat.id, { limit: POSTS_PAGE, offsetId }),
     [accountId, chat.id]
@@ -270,7 +342,25 @@ function ChatPosts({ accountId, chat }) {
       items?.map((p) => (p.id === postId ? { ...p, commentsCount: p.commentsCount + 1 } : p))
     );
 
-  const columns = 6;
+  const columns = 7;
+
+  // Тип поста вручну (або '' - назад на автовизначення за ключовими словами).
+  const changeTopic = async (post, name) => {
+    try {
+      await setTelegramPostTopic(accountId, chat.id, post.id, name || null);
+      // Автотип після скидання може бути іншим - перечитуємо список.
+      if (!name) return posts.reload();
+      posts.setItems((items) =>
+        items?.map((p) =>
+          p.id === post.id
+            ? { ...p, topic: { name, manual: true, avoid: Boolean(topics.find((t) => t.name === name)?.avoid) } }
+            : p
+        )
+      );
+    } catch (err) {
+      window.alert(errorMessage(err, 'Не вдалося зберегти тип поста'));
+    }
+  };
 
   return (
     <div className="card">
@@ -298,6 +388,7 @@ function ChatPosts({ accountId, chat }) {
                 <th>Дата</th>
                 <th>Автор</th>
                 <th>Текст</th>
+                <th>Тип</th>
                 <th>{isChannel ? 'Перегляди / реакції' : 'Реакції'}</th>
                 <th>{isChannel ? 'Коментарі' : 'Відповіді'}</th>
                 <th></th>
@@ -323,6 +414,26 @@ function ChatPosts({ accountId, chat }) {
                       {post.forwarded && <span className="muted" style={{ fontSize: 12 }}>[переслано] </span>}
                       <MessageText item={post} />
                     </td>
+                    <td data-label="Тип">
+                      <select
+                        value={post.topic?.manual ? post.topic.name : ''}
+                        onChange={(e) => changeTopic(post, e.target.value)}
+                        title="Від типу залежить, які коментарі ставить автокоментар"
+                      >
+                        <option value="">
+                          {post.topic ? `Авто: ${post.topic.name}` : 'Авто: не визначено'}
+                        </option>
+                        {topics.map((t) => (
+                          <option key={t._id} value={t.name}>
+                            {t.name}
+                            {t.avoid ? ' (не коментувати)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {post.topic?.avoid && (
+                        <div className="muted" style={{ fontSize: 12 }}>не коментується</div>
+                      )}
+                    </td>
                     <td data-label={isChannel ? 'Перегляди / реакції' : 'Реакції'}>
                       {isChannel ? `${post.views ?? '-'} / ${post.reactions}` : post.reactions}
                     </td>
@@ -334,6 +445,11 @@ function ChatPosts({ accountId, chat }) {
                         <a href={post.url} target="_blank" rel="noreferrer">
                           відкрити
                         </a>
+                      )}
+                      {(post.text || post.mediaType === 'photo') && (
+                        <button className="btn btn-sm" onClick={() => setThreadsPost(post)}>
+                          У Threads
+                        </button>
                       )}
                       {post.threadKind && (
                         <button
@@ -363,6 +479,14 @@ function ChatPosts({ accountId, chat }) {
           </table>
         </div>
       )}
+      {threadsPost && (
+        <SendToThreads
+          accountId={accountId}
+          chat={chat}
+          post={threadsPost}
+          onClose={() => setThreadsPost(null)}
+        />
+      )}
       {posts.hasMore && (
         <button className="btn btn-sm" style={{ marginTop: 12 }} onClick={posts.loadMore} disabled={posts.loadingMore}>
           {posts.loadingMore ? 'Завантаження...' : 'Завантажити старіші'}
@@ -372,7 +496,7 @@ function ChatPosts({ accountId, chat }) {
   );
 }
 
-export default function TelegramChatsPanel({ account, onAutoComment }) {
+export default function TelegramChatsPanel({ account, onAutoComment, onBroadcast }) {
   const [chats, setChats] = useState(null);
   const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
@@ -459,6 +583,11 @@ export default function TelegramChatsPanel({ account, onAutoComment }) {
                     <td data-label="Тип">
                       {TYPE_LABELS[chat.type] || chat.type}
                       {chat.forum && <span className="muted" style={{ fontSize: 12 }}> · теми</span>}
+                      {chat.canWrite === false && (
+                        <div className="muted" style={{ fontSize: 12 }} title={chat.writeBlock}>
+                          лише читання
+                        </div>
+                      )}
                     </td>
                     <td data-label="Username">{chat.username ? `@${chat.username}` : '-'}</td>
                     <td data-label="Учасників">{chat.membersCount ?? '-'}</td>
@@ -496,6 +625,11 @@ export default function TelegramChatsPanel({ account, onAutoComment }) {
                             Автокоментар
                           </button>
                         )}
+                      {onBroadcast && chat.canWrite && (
+                        <button className="btn btn-sm" onClick={() => onBroadcast(chat)}>
+                          Розсилка
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

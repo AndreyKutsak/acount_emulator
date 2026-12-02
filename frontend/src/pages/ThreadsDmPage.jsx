@@ -56,6 +56,7 @@ function makeApi(channel) {
     accountLabel,
     replyPlaceholder: c.replyPlaceholder,
     replyHint: c.replyHint,
+    postTypes: channel === 'comments',
   };
 }
 

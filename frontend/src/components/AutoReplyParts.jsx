@@ -1,8 +1,10 @@
 // Спільні частини панелей автовідповідей (Telegram і особисті Threads): правила,
 // перевірка тексту, журнал і статистика. Різниця між платформами - в об'єкті api:
 //   fetchRules, createRule, updateRule, deleteRule, testRule, fetchLogs, fetchStats,
-//   accountLabel(account), replyPlaceholder, replyHint, testHint?, sampleName?
+//   accountLabel(account), replyPlaceholder, replyHint, testHint?, sampleName?,
+//   postTypes? (true - правило можна прив'язати до типів постів)
 import { useEffect, useState } from 'react';
+import { fetchCommentTopics } from '../api/telegram';
 import { errorMessage } from '../api/client';
 import { formatDate } from './StatusBadge';
 import Modal from './Modal';
@@ -37,6 +39,7 @@ const emptyRule = {
   oncePerUser: false,
   enabled: true,
   accounts: [],
+  postTypes: [],
 };
 
 function ruleToForm(rule) {
@@ -49,6 +52,7 @@ function ruleToForm(rule) {
     keywords: (rule.keywords || []).join('\n'),
     replies: (rule.replies || []).join(REPLY_SEPARATOR),
     accounts: (rule.accounts || []).map(String),
+    postTypes: rule.postTypes || [],
   };
 }
 
@@ -73,6 +77,7 @@ function formToRule(form) {
     oncePerUser: form.oncePerUser,
     enabled: form.enabled,
     accounts: form.accounts,
+    postTypes: form.postTypes,
   };
 }
 
@@ -80,6 +85,10 @@ function RuleForm({ api, rule, accounts, categories, onClose, onSaved }) {
   const [form, setForm] = useState(rule ? ruleToForm(rule) : emptyRule);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [types, setTypes] = useState([]);
+  useEffect(() => {
+    if (api.postTypes) fetchCommentTopics().then(setTypes).catch(() => {});
+  }, [api.postTypes]);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
 
   const handleSubmit = async (e) => {
@@ -229,6 +238,32 @@ function RuleForm({ api, rule, accounts, categories, onClose, onSaved }) {
             </label>
           ))}
         </div>
+
+        {api.postTypes && (
+          <>
+            <div className="field-label" style={{ margin: '12px 0 4px' }}>
+              Типи постів (нічого не обрано означає під будь-яким постом)
+            </div>
+            <div className="account-checkboxes">
+              {types.filter((t) => !t.avoid).map((t) => (
+                <label key={t._id} className="checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={form.postTypes.includes(t.name)}
+                    onChange={() =>
+                      set({
+                        postTypes: form.postTypes.includes(t.name)
+                          ? form.postTypes.filter((n) => n !== t.name)
+                          : [...form.postTypes, t.name],
+                      })
+                    }
+                  />
+                  {t.name}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
 
         {error && <p className="error">{error}</p>}
         <div className="form-actions">
@@ -391,6 +426,7 @@ function RulesCard({ api, accountId, accounts }) {
                     <div className="muted" style={{ fontSize: 12 }}>
                       пріоритет {rule.priority}
                       {rule.oncePerUser && ' · один раз на людину'}
+                      {rule.postTypes?.length > 0 && ` · під постами: ${rule.postTypes.join(', ')}`}
                     </div>
                   </td>
                   <td data-label="Ключові слова" style={{ fontSize: 13 }}>
