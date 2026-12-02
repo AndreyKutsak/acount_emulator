@@ -81,6 +81,9 @@ every EMPTY field with "type" (one field per step); after typing, the history te
 field was VERIFIED - if it says NOT VERIFIED, type it again; press a submit button ("Log in", "Next",
 "Sign up", ...) only when no needed field is EMPTY. Such taps are blocked by the system while fields are empty.
 
+Photo gallery (picking a photo for a post): tap ANY photo tile once - the system itself selects the newest
+photo (tapping tiles precisely can crash the app); then tap Done / Next. Do not tap the camera tile.
+
 Rules: only use indexes from the CURRENT list. If an action did not change the screen, try something
 different. If the needed element is not visible, scroll with swipe. Do not repeat finished steps."""
 
@@ -267,6 +270,32 @@ def text_authorized(text: str, goal: str, data: dict[str, Any], target: Optional
         return True
     secret = bool(target and target.get("field") and target["field"]["password"])
     return compose_allowed(goal) and not secret
+
+
+# Галерея Threads (вибір фото для поста): сітка плиток gallery_picker_grid_item_container.
+# Перша плитка - камера, далі фото, найновіші першими. Тап моделі по плитці (особливо по камері чи
+# по вже вибраному) вішав застосунок, тому модель плитки не тапає: система сама бере найновіше фото.
+GALLERY_ITEM_ID = "gallery_picker_grid_item_container"
+GALLERY_THUMB_RE = re.compile(r"Ескіз|Эскиз|thumbnail", re.I)
+GALLERY_SELECTED_RE = re.compile(r"^(Вибрано|Выбрано|Selected)", re.I)
+
+
+def gallery_redirect(dec: dict[str, Any], items: list[dict[str, Any]]) -> Optional[tuple[str, Any]]:
+    """Тап (чи довгий тап) по плитці галереї -> ("pick", індекс найновішого невибраного фото)
+    або ("block", повідомлення моделі). Для інших дій і елементів - None."""
+    if dec["action"] not in ("tap", "long_press") or dec.get("index") is None:
+        return None
+    if items[dec["index"]].get("id") != GALLERY_ITEM_ID:
+        return None
+    thumbs = [it for it in items if it.get("id") == GALLERY_ITEM_ID and GALLERY_THUMB_RE.search(it["label"])]
+    thumbs.sort(key=lambda it: (it["bounds"][1], it["bounds"][0]))      # зверху вниз, зліва направо = найновіші першими
+    free = [it for it in thumbs if not GALLERY_SELECTED_RE.match(it["label"])]
+    if free and not any(GALLERY_SELECTED_RE.match(it["label"]) for it in thumbs):
+        return "pick", free[0]["i"]
+    if len(thumbs) > len(free):
+        return "block", ("BLOCKED: do not tap gallery tiles. A photo is already selected by the system: "
+                         "tap the Done / Next button now.")
+    return "block", "BLOCKED: no photo thumbnails are visible in the gallery yet. Use wait, do not tap the tiles."
 
 
 def empty_fields(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -995,6 +1024,16 @@ def run(dev, goal: str, steps: int = 10, llm: Optional[Callable[[list[dict]], st
             return _finish(out, "FAILED", step + 1, dec.get("text") or "модель здалась")
         if step:
             humanize.pause()                          # 0.5-3 с між діями
+        gal = gallery_redirect(dec, items)
+        if gal:                                       # плитки галереї модель не тапає: фото обирає система
+            kind, val = gal
+            if kind == "block":
+                out(f"    ⛔ {val}")
+                history.append(f"step {step + 1}: {what} -> {val}")
+                continue
+            out(f"    🖼 галерея: фото обирає система - найновіше [{val}] {items[val]['label'][:60]!r}")
+            dec = {"action": "tap", "index": val, "thought": dec.get("thought", "")}
+            what = describe(dec, items) + " (newest photo, chosen by the system)"
         blocked = guard_block(dec, items)
         if blocked:                                   # кнопка відправки при порожніх полях
             out(f"    ⛔ {blocked}")

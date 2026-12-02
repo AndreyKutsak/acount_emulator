@@ -536,6 +536,53 @@ class ComposeTextTest(unittest.TestCase):
         self.assertNotIn("WRITE text", ui_agent.build_messages("Вподобай пости", "app", [], [])[1]["content"])
 
 
+def gallery_xml(selected=False):
+    """Сітка галереї Threads: камера + 3 фото (найновіше першим), опційно перше вибране."""
+    def tile(i, desc, y):
+        return (f'<node package="app" class="android.view.ViewGroup" resource-id="x:id/gallery_picker_grid_item_container" '
+                f'content-desc="{desc}" clickable="true" bounds="[{i * 200},{y}][{i * 200 + 190},{y + 190}]"/>')
+    first = ("Вибрано 1 з 10, Ескіз світлини, Додано 5 с тому" if selected else "Ескіз світлини, Додано 5 с тому")
+    return ('<hierarchy><node package="app" class="android.widget.FrameLayout" bounds="[0,0][720,1500]">'
+            + tile(0, "Камера", 300) + tile(1, first, 300)
+            + tile(2, "Ескіз світлини, Додано 9 хв тому", 300) + tile(0, "Ескіз світлини, Додано 2 год тому", 500)
+            + '<node package="app" class="android.widget.Button" text="Готово" clickable="true" bounds="[500,1300][700,1400]"/>'
+            + "</node></hierarchy>")
+
+
+class GalleryGuardTest(unittest.TestCase):
+    def test_any_tile_tap_is_redirected_to_newest_photo(self):
+        items = ui_agent.compact(gallery_xml())
+        camera = next(it["i"] for it in items if it["label"] == "Камера")
+        newest = next(it["i"] for it in items if "5 с" in it["label"])
+        old = next(it["i"] for it in items if "2 год" in it["label"])
+        for idx in (camera, old, newest):
+            self.assertEqual(ui_agent.gallery_redirect({"action": "tap", "index": idx}, items), ("pick", newest))
+        self.assertEqual(ui_agent.gallery_redirect({"action": "long_press", "index": camera}, items), ("pick", newest))
+
+    def test_after_selection_tiles_are_blocked_and_other_taps_pass(self):
+        items = ui_agent.compact(gallery_xml(selected=True))
+        tile = next(it["i"] for it in items if "9 хв" in it["label"])
+        kind, msg = ui_agent.gallery_redirect({"action": "tap", "index": tile}, items)
+        self.assertEqual(kind, "block")
+        self.assertIn("Done", msg)
+        done = next(it["i"] for it in items if it["label"] == "Готово")
+        self.assertIsNone(ui_agent.gallery_redirect({"action": "tap", "index": done}, items))
+        self.assertIsNone(ui_agent.gallery_redirect({"action": "back"}, items))
+
+    def test_run_taps_chosen_photo_not_models_tile(self):
+        with mock.patch("ui_agent.time.sleep", lambda s: None), mock.patch("ui_agent.humanize.time.sleep", lambda s: None):
+            dev = FakeDevice([gallery_xml()])
+            items = ui_agent.compact(gallery_xml())
+            camera = next(it["i"] for it in items if it["label"] == "Камера")
+            answers = iter([reply(action="tap", index=camera), reply(action="done", text="ok")])
+            lines = []
+            ui_agent.run(dev, "pick a photo", 3, llm=lambda m: next(answers), out=lines.append)
+        text = "\n".join(lines)
+        self.assertIn("фото обирає система", text)
+        x, y = dev.calls[0][1], dev.calls[0][2]
+        self.assertTrue(200 <= x <= 390 and 300 <= y <= 490, (x, y))     # плитка найновішого фото, не камера
+
+
 class FinishAfterFillTest(unittest.TestCase):
     def test_finishes_without_asking_model_when_all_data_entered(self):
         with mock.patch("ui_agent.time.sleep", lambda s: None), mock.patch("ui_agent.humanize.time.sleep", lambda s: None):
