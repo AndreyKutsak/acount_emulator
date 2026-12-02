@@ -255,6 +255,11 @@ COMPOSE_RE = re.compile(
     r"|\b(?:write|compose|draft|generate|come up with)\b|\bcreate (?:a |an )?(?:post|thread|comment)\b", re.I)
 
 
+def clean_dashes(text: str) -> str:
+    """У текстах постів лише звичайний дефіс: довгі тире (— –) виглядають як текст від ШІ."""
+    return re.sub(r"\s*[—–]\s*", " - ", text)
+
+
 def compose_allowed(goal: str) -> bool:
     """Чи просить завдання саме скласти текст (тоді модель не обмежена словами із завдання)."""
     return FREE_TEXT or bool(COMPOSE_RE.search(goal or ""))
@@ -459,6 +464,8 @@ def build_messages(goal: str, app: str, items: list[dict[str, Any]], history: li
     if compose_allowed(goal):
         auto_s += ("The task asks you to WRITE text (post, comment): compose it yourself in the language of the task, "
                    "short and natural, and type it into the composer with one \"type\" action. "
+                   "A NEW post is written in the Create / New thread screen, NOT in a reply box under someone else's post. "
+                   "Use only a plain hyphen \"-\", never long dashes. "
                    "Never type passwords or personal data you were not given.\n\n")
     where = ""
     if allowed:
@@ -599,7 +606,9 @@ def build_gelab_messages(goal: str, app: str, items: list[dict[str, Any]], histo
                         + (", except the text you are asked to write." if compose_allowed(goal) else ".")))
     if compose_allowed(goal):
         notes.append("The task asks you to WRITE text (post, comment): compose it yourself in the language of the task, "
-                     "short and natural, and enter it with one TYPE action. Never type passwords or personal data.")
+                     "short and natural, and enter it with one TYPE action. A NEW post goes in the Create / New thread screen, "
+                     "not in a reply box under someone else's post. Plain hyphen only, no long dashes. "
+                     "Never type passwords or personal data.")
     if allowed:
         ok = "OK" if app in allowed else f"WRONG APP - go back to {allowed[0]} before typing"
         notes.append(f"Text may be typed ONLY in: {', '.join(allowed)} (current app status: {ok}).")
@@ -817,7 +826,7 @@ def execute(dev, d: dict[str, Any], items: list[dict[str, Any]]) -> Optional[str
         if d.get("index") is not None:
             humanize.tap(dev, items[d["index"]]["bounds"], delay=False)
             time.sleep(random.uniform(0.5, 0.9))       # клавіатура
-        dev.send_keys(str(d["text"]), clear=True)
+        dev.send_keys(clean_dashes(str(d["text"])), clear=True)
         target = items[d["index"]] if d.get("index") is not None else \
             next((it for it in items if it.get("field") and "focused" in it["flags"]), None)
         if is_search_field(target):

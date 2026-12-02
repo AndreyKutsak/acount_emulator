@@ -530,6 +530,17 @@ class ComposeTextTest(unittest.TestCase):
         self.assertNotIn("BLOCKED type: this text is not in the task", "\n".join(lines))
         self.assertIn(("type", "Шукаю роботу 💼 Діліться вакансіями!"), dev.calls)
 
+    def test_long_dashes_replaced_by_hyphen(self):
+        self.assertEqual(ui_agent.clean_dashes("Шукаю роботу — онлайн–вакансії"), "Шукаю роботу - онлайн - вакансії")
+        self.assertEqual(ui_agent.clean_dashes("без тире - все ок"), "без тире - все ок")
+
+    def test_run_types_text_without_long_dash(self):
+        with mock.patch("ui_agent.time.sleep", lambda s: None), mock.patch("ui_agent.humanize.time.sleep", lambda s: None):
+            dev = FakeDevice([form_xml()])
+            answers = iter([reply(action="type", index=0, text="Пост — про роботу"), reply(action="done", text="ok")])
+            ui_agent.run(dev, self.POST, 3, llm=lambda m: next(answers), out=lambda l: None)
+        self.assertIn(("type", "Пост - про роботу"), dev.calls)
+
     def test_prompt_tells_model_to_write(self):
         msgs = ui_agent.build_messages(self.POST, "app", [], [])
         self.assertIn("WRITE text", msgs[1]["content"])
