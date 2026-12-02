@@ -85,6 +85,10 @@ notepad .env
 
 Решта змінних докладно прокоментована в `.env.example`, значення за замовчуванням робочі.
 
+Для вкладки «Реєстрація» `npm install` ставить `imapflow` і `mailparser` (читання коду з листа
+по IMAP). Окремих змінних не потрібно; за потреби можна змінити `REG_*` змінні
+(`REG_MAX_ATTEMPTS`, `REG_FORM_STEPS`, `REG_CODE_STEPS`, таймаути) - див. початок `src/services/registration.js`.
+
 Необов'язково:
 
 ```powershell

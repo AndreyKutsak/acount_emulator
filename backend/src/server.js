@@ -11,6 +11,7 @@ const emulatorService = require("./services/emulatorService");
 const TelegramAccount = require("./models/TelegramAccount");
 const postWords = require("./services/postWords");
 const runtimeConfig = require("./services/runtimeConfig");
+const registration = require("./services/registration");
 
 const PORT = process.env.PORT || 5000;
 const VPN_CHECK_INTERVAL_MS =
@@ -22,6 +23,9 @@ connectDB()
   .then(() => TelegramAccount.syncIndexes())
   // Заборонені слова для постів: з бази (першого запуску - стандартний набір).
   .then(() => postWords.init())
+  // Реєстрації, що були «в роботі» під час зупинки сервера, не мають потоку - закриваємо їх.
+  .then(() => registration.getService().recoverStale())
+  .then((n) => n && console.warn(`[registration] незавершених реєстрацій закрито: ${n}`))
   .then(() => {
     const server = app.listen(PORT, () =>
       console.log(`Server running on port ${PORT}`),

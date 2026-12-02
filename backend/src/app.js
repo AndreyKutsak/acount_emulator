@@ -14,6 +14,7 @@ const statsRoutes = require("./routes/statsRoutes");
 const schedulerRoutes = require("./routes/schedulerRoutes");
 const telegramRoutes = require("./routes/telegramRoutes");
 const androidRoutes = require("./routes/androidRoutes");
+const registrationRoutes = require("./routes/registrationRoutes");
 const manyfacesProxy = require("./routes/manyfacesProxy");
 const runtimeRoutes = require("./routes/runtimeRoutes");
 const requireReady = require("./middleware/requireReady");
@@ -47,6 +48,7 @@ app.use("/api/stats", statsRoutes);
 app.use("/api/scheduler", schedulerRoutes);
 app.use("/api/telegram", telegramRoutes);
 app.use("/api/android", androidRoutes);
+app.use("/api/registrations", registrationRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
