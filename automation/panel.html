@@ -47,6 +47,39 @@
     border-radius:7px;margin-bottom:6px;background:var(--panel2)}
   .steps li span.k{color:var(--accent)}
   .muted{color:var(--muted)}
+  /* журнал агента: кожен тип події має свій колір і смугу зліва */
+  .aglog{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:4px 0;
+    font:12px/1.45 ui-monospace,Consolas,monospace;max-height:260px;overflow:auto;margin:6px 0 0}
+  .aglog:empty{display:none}
+  .aglog .ev{padding:2px 10px 2px 12px;border-left:3px solid transparent;white-space:pre-wrap;word-break:break-word;color:var(--fg)}
+  .aglog .ev .t{color:var(--muted)}
+  .aglog .ev .tag{display:inline-block;margin-right:6px;padding:0 6px;border-radius:4px;font-size:11px;font-weight:600}
+  .aglog .step{border-left-color:var(--border)}
+  .aglog .step .n{color:var(--accent);font-weight:600}
+  .aglog .th{color:var(--muted)}
+  .aglog .type{border-left-color:#a78bfa;background:rgba(167,139,250,.08)}
+  .aglog .type .tag{background:rgba(167,139,250,.2);color:#c4b5fd}
+  .aglog .type .txt{display:block;margin:2px 0 1px;padding:4px 8px;border-radius:6px;background:var(--panel2);color:var(--fg)}
+  .aglog .block{border-left-color:#f59e0b;background:rgba(245,158,11,.09);color:#fbbf24}
+  .aglog .bad{border-left-color:var(--danger);background:rgba(239,68,68,.09);color:#fca5a5}
+  .aglog .good{border-left-color:var(--ok);background:rgba(34,197,94,.09);color:#86efac}
+  .aglog .info{border-left-color:var(--accent);color:#93c5fd}
+  .aglog .dim{color:var(--muted)}
+  .aglog .sum{margin-top:4px;padding-top:5px;padding-bottom:5px;font-weight:600;border-left-width:4px}
+  .aglog .sum.FINISHED{border-left-color:var(--ok);background:rgba(34,197,94,.14);color:#86efac}
+  .aglog .sum.FAILED,.aglog .sum.MAX_STEPS{border-left-color:var(--danger);background:rgba(239,68,68,.14);color:#fca5a5}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+  .chips:empty{display:none}
+  .chip{display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 10px;font-size:13px;
+    border:1px solid var(--border);border-radius:999px;background:var(--panel2)}
+  .chip small{color:var(--muted)}
+  .chip button{padding:0 7px;border:0;background:none;color:var(--muted);line-height:1.4}
+  .chip button:hover{color:var(--fg);background:none}
+  .media-queue{list-style:none;padding:0;margin:8px 0 0}
+  .media-queue li{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border)}
+  .media-queue li:last-child{border-bottom:0}
+  .media-queue .filename{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .media-queue .error{color:var(--danger)}
   #toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);
     background:#111826;border:1px solid var(--border);border-radius:8px;padding:9px 14px;
     opacity:0;transition:.2s;pointer-events:none;max-width:90vw}
@@ -116,6 +149,18 @@
       <div class="muted" style="margin-top:6px;font-size:12px">x86_64-образ: потрібен x86/universal APK (ARM-only не стане)</div>
     </div>
 
+    <div class="card">
+      <h2>Фото/відео в галерею</h2>
+      <div class="grid">
+        <input id="mediaInput" type="file" accept="image/*,video/*,.heic,.heif" multiple hidden>
+        <button id="mediaChooseBtn">Обрати фото/відео…</button>
+        <button id="mediaUploadBtn" class="primary" disabled>Завантажити на пристрій</button>
+        <button id="mediaClearBtn" disabled>Очистити</button>
+      </div>
+      <ul class="media-queue" id="mediaQueue"></ul>
+      <div class="muted" id="mediaHint" style="margin-top:6px;font-size:12px">Файли з'являться в галереї після завантаження й медіасканування.</div>
+    </div>
+
     <!-- NO-CODE RECORDER (серверний запис: /workflow/*) -->
     <div class="card">
       <h2>Запис дій (no-code автоматизація)</h2>
@@ -145,26 +190,35 @@
       <pre id="playOut" class="muted" style="white-space:pre-wrap;font-size:12px;margin:8px 0 0"></pre>
     </div>
 
-    <!-- AI-АГЕНТ (GELab-Zero через Ollama): /agent/* -->
+    <!-- AI-АГЕНТ (Claude Haiku або локальний Colibrì): /agent/* -->
     <div class="card">
       <h2>AI-агент (завдання природною мовою)</h2>
       <textarea id="agGoal" rows="2" spellcheck="false" placeholder="Напр.: Відкрий Налаштування і вимкни Wi-Fi"></textarea>
       <div class="grid" style="margin-top:8px">
         <label class="chk">кроків <input id="agSteps" type="number" value="10" min="1" max="60" style="width:64px"></label>
         <select id="agMode" title="Як агент бачить екран">
-          <option value="ui" selected>Розмітка · GELab (~7 с/крок, з перевірками)</option>
-          <option value="vision">Скриншоти · GELab (~30 с/крок)</option>
+          <option value="ui" selected>Розмітка (з перевірками)</option>
+          <option value="vision">Скриншоти</option>
         </select>
-        <input id="agModel" placeholder="модель Ollama (порожньо = GELab-Zero)" style="max-width:260px">
+        <select id="agModel" title="Модель, яка виконує промпт" style="max-width:320px"><option value="">моделі завантажуються…</option></select>
+        <button id="agModelsReload" title="Оновити список моделей (після ключа в .env чи зміни моделі в Colibrì)">↻</button>
         <button class="primary" id="agRun">▶ Запустити агента</button>
         <button id="agStop">⏹ Стоп</button>
       </div>
+      <div class="muted" id="agModelHint" style="font-size:12px;margin-top:6px"></div>
       <div class="muted" style="font-size:12px;margin-top:8px">Дані для полів (JSON, необов'язково): агент сам знаходить порожні поля за плейсхолдером і вписує дані з перевіркою. Ключі: first_name, last_name, full_name, username, email, phone, password, birth_date або будь-які свої (збіг із підказкою поля).</div>
-      <input id="agApp" placeholder="пакет застосунку для вводу, напр. com.instagram.barcelona (порожньо = перший застосунок, де агент щось вводить)" style="width:100%;margin-top:8px">
+      <div class="grid" style="margin-top:8px;align-items:center">
+        <select id="agAppAdd" title="Застосунки, у які агенту дозволено вводити текст" style="max-width:360px">
+          <option value="">+ додати застосунок для вводу…</option>
+        </select>
+        <button id="agAppsReload" title="Оновити список встановлених застосунків">↻</button>
+      </div>
+      <div class="chips" id="agAppChips"></div>
+      <div class="muted" id="agAppHint" style="font-size:12px;margin-top:4px">Не обрано: дозвіл на введення отримає перший застосунок, де агент щось вводить.</div>
       <label class="chk" style="margin-top:6px"><input type="checkbox" id="agFinish"> завершити, щойно всі дані вписані й перевірені (форми без кнопки відправки)</label>
       <textarea id="agData" rows="3" spellcheck="false" placeholder='{"first_name":"Alex","last_name":"Morgan","email":"test@example.com","password":"…"}'></textarea>
       <div class="muted" id="agState" style="font-size:12px;margin-top:8px">—</div>
-      <pre id="agLog" class="muted" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;margin:6px 0 0"></pre>
+      <div id="agLog" class="aglog" role="log" aria-live="polite"></div>
       <div class="muted" style="font-size:12px;margin-top:6px">Агент сам обирає дії на екрані: пробуйте на емуляторі/тестовому акаунті. Поки він працює, пристрій зайнятий для інших сценаріїв.</div>
     </div>
   </div>
@@ -202,6 +256,96 @@ async function doType(text){ await api('POST','/type',{text}); refresh(); }
 async function doStart(pkg){ await api('POST','/app/start',{package:pkg}); refresh(); }
 async function doStop(pkg){ await api('POST','/app/stop',{package:pkg}); }
 async function doInstall(source){ await api('POST','/app/install',{source}); }
+
+// ---- upload photos and videos to the emulator gallery ----
+let mediaItems = [];
+let mediaUploading = false;
+const mediaEl = id => document.getElementById(id);
+function mediaSize(bytes){
+  return bytes >= 1024*1024 ? (bytes/1024/1024).toFixed(1)+' МБ' : Math.max(1,Math.round(bytes/1024))+' КБ';
+}
+function renderMediaQueue(){
+  const queue = mediaEl('mediaQueue');
+  queue.replaceChildren();
+  mediaItems.forEach((item,index)=>{
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'filename';
+    name.title = item.file.name;
+    name.textContent = item.file.name;
+    const size = document.createElement('span');
+    size.className = 'muted';
+    size.textContent = mediaSize(item.file.size);
+    const state = document.createElement('span');
+    state.className = item.error ? 'error' : 'muted';
+    state.textContent = item.error || (item.state === 'done' ? '✓ у галереї' : item.state === 'uploading' ? Math.round(item.progress*100)+'%' : 'очікує');
+    row.append(name,size,state);
+    if(!mediaUploading){
+      const remove = document.createElement('button');
+      remove.textContent = '×';
+      remove.title = 'прибрати файл';
+      remove.onclick = ()=>{ mediaItems.splice(index,1); renderMediaQueue(); };
+      row.append(remove);
+    }
+    queue.append(row);
+  });
+  mediaEl('mediaChooseBtn').disabled = mediaUploading;
+  mediaEl('mediaUploadBtn').disabled = mediaUploading || !mediaItems.some(item=>item.state !== 'done');
+  mediaEl('mediaUploadBtn').textContent = mediaUploading ? 'Завантаження…' : 'Завантажити на пристрій';
+  mediaEl('mediaClearBtn').disabled = mediaUploading || !mediaItems.length;
+  mediaEl('mediaHint').textContent = mediaUploading ? 'Завантаження йде послідовно, не закривайте цю сторінку.' :
+    mediaItems.length ? `${mediaItems.length} файл(ів) у списку.` :
+    "Файли з'являться в галереї після завантаження й медіасканування.";
+}
+function uploadMediaFile(file,onProgress){
+  return new Promise((resolve,reject)=>{
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', API+'/media/upload?filename='+encodeURIComponent(file.name));
+    xhr.setRequestHeader('Content-Type','application/octet-stream');
+    xhr.upload.onprogress = e=>{ if(e.lengthComputable) onProgress(e.loaded/e.total); };
+    xhr.onload = ()=>{
+      let data={};
+      try{ data=JSON.parse(xhr.responseText); }catch{}
+      if(xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.detail || xhr.statusText || 'помилка завантаження'));
+    };
+    xhr.onerror = ()=>reject(new Error('помилка мережі'));
+    xhr.onabort = ()=>reject(new Error('завантаження скасовано'));
+    xhr.send(file);
+  });
+}
+mediaEl('mediaChooseBtn').onclick = ()=>mediaEl('mediaInput').click();
+mediaEl('mediaInput').onchange = e=>{
+  const selected = Array.from(e.target.files || []);
+  e.target.value = '';
+  const seen = new Set(mediaItems.map(item=>`${item.file.name}:${item.file.size}:${item.file.lastModified}`));
+  selected.forEach(file=>{
+    const key = `${file.name}:${file.size}:${file.lastModified}`;
+    if(!seen.has(key)){ mediaItems.push({file,state:'wait',progress:0,error:''}); seen.add(key); }
+  });
+  renderMediaQueue();
+};
+mediaEl('mediaClearBtn').onclick = ()=>{ mediaItems=[]; renderMediaQueue(); };
+mediaEl('mediaUploadBtn').onclick = async ()=>{
+  if(mediaUploading) return;
+  mediaUploading = true;
+  renderMediaQueue();
+  for(const item of mediaItems){
+    if(item.state === 'done') continue;
+    item.state = 'uploading'; item.progress = 0; item.error = '';
+    renderMediaQueue();
+    try{
+      await uploadMediaFile(item.file,progress=>{ item.progress=progress; renderMediaQueue(); });
+      item.state = 'done';
+    }catch(err){
+      item.state = 'error';
+      item.error = err.message || 'помилка завантаження';
+    }
+    renderMediaQueue();
+  }
+  mediaUploading = false;
+  renderMediaQueue();
+};
 
 // ---- live screen ----
 let liveTimer=null;
@@ -355,19 +499,51 @@ $('playBtn').onclick = async ()=>{
   btn.disabled = false; refresh();
 };
 
-// ---- AI-агент (GELab-Zero через Ollama) ----
+// ---- AI-агент (Claude Haiku або локальний Colibrì) ----
 let agTimer = null;
+// Один рядок журналу -> елемент зі стилем за типом події (лише textContent, без innerHTML).
+function agLine(raw){
+  const el = document.createElement('div'), s = String(raw);
+  const put = (cls, text, parent = el) => { const x = document.createElement('span'); x.className = cls; x.textContent = text; parent.append(x); return x; };
+  let m;
+  if((m = s.match(/^Підсумок: статус=(\S+) кроків=(\d+) повідомлення=(.*)$/))){
+    el.className = 'ev sum ' + m[1];
+    const ok = m[1] === 'FINISHED';
+    put('tag', ok ? '✔ ГОТОВО' : (m[1] === 'MAX_STEPS' ? '⏱ ЛІМІТ КРОКІВ' : '✖ ЗБІЙ'));
+    el.append(`${m[3]} `); put('t', `(кроків: ${m[2]})`);
+  } else if((m = s.match(/^\[крок (\d+)\] \((\d+)s\) app=(\S+) дія=(.*?) \| думка=(.*)$/))){
+    const act = m[4], thought = m[5].replace(/^(['"])(.*)\1$/, '$2');
+    const type = /^type\b/.test(act), fail = /^fail\b/.test(act), done = /^done\b/.test(act);
+    el.className = 'ev ' + (fail ? 'bad' : done ? 'good' : type ? 'type' : 'step');
+    put('n', `крок ${m[1]}`); el.append(' '); put('t', `${m[2]} с · `);
+    if(type){
+      const t = act.match(/^type(?: \[(\d+)\])?(?: "([^"]*)")? ?text=(.*)$/s);
+      put('tag', '✎ ВВІД');
+      el.append(t && t[2] ? t[2] : 'поле');
+      put('txt', t ? t[3].replace(/^(['"])(.*)\1$/s, '$2') : act);
+    } else el.append(act);
+    if(thought) put('th', ' ' + thought, el).style.display = 'block';
+  } else {
+    const t = s.trimStart();
+    el.className = 'ev ' + (t.startsWith('⛔') || /некоректна відповідь/.test(s) ? 'block'
+      : /^(✖|⚠)/.test(t) ? 'bad' : /^✔/.test(t) ? 'good'
+      : /^(🔒|→|Поточний застосунок|Завдання розбито)/.test(t) ? 'info' : /^Поля:/.test(t) ? 'dim' : 'dim');
+    el.textContent = t;
+    if(s !== t) el.style.paddingLeft = '26px';     // вкладені відгуки системи під кроком
+  }
+  return el;
+}
 function agRender(st){
   const running = !!st.running;
   $('agRun').disabled = running;
   let t;
   if(st.idle) t = st.ready ? 'агент не запускався' : ('недоступний: ' + (st.hint || ''));
-  else if(running) t = `працює ${st.elapsed} с · ${st.mode === 'vision' ? 'скриншоти' : 'розмітка'} · ${st.model && !/gelab/i.test(st.model) ? st.model : 'GELab'} · до ${st.steps} кроків · «${st.goal}»`;
+  else if(running) t = `працює ${st.elapsed} с · ${st.mode === 'vision' ? 'скриншоти' : 'розмітка'} · ${st.model ? (/gelab/i.test(st.model) ? 'GELab' : st.model) : 'модель з .env'} · до ${st.steps} кроків · «${st.goal}»`;
   else t = (st.stopped ? 'зупинено' : (st.returncode === 0 ? '✔ завершено' : '✖ помилка (код ' + st.returncode + ')'))
         + ` · ${st.elapsed} с · «${st.goal}»`;
   $('agState').textContent = t;
   const pre = $('agLog'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
-  pre.textContent = (st.log || []).join('\n');
+  pre.replaceChildren(...(st.log || []).map(agLine));
   if(atBottom) pre.scrollTop = pre.scrollHeight;
   clearInterval(agTimer);
   if(running) agTimer = setInterval(agPoll, 2000);
@@ -381,17 +557,102 @@ $('agRun').onclick = async ()=>{
   let data = null;
   const rawData = $('agData').value.trim();
   if(rawData){ try{ data = JSON.parse(rawData); }catch{ return toast('дані: некоректний JSON', true); } }
-  // порожнє поле моделі = GELab-Zero в обох режимах (за замовчуванням у ui_agent.py і mobile_agent.py)
+  // порожнє значення = AGENT_MODEL з automation/.env в обох режимах (local_llm.py)
+  const m = agModelInfo();
+  if(m && !m.ready) return toast('модель недоступна: ' + m.hint, true);
   try{
-    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value.trim()||null,
+    const st = await api('POST','/agent/run',{goal, steps:+$('agSteps').value||10, model:$('agModel').value||null,
                                                 mode:$('agMode').value, data, finish_after_fill: $('agFinish').checked,
-                                                apps: $('agApp').value.split(',').map(x=>x.trim()).filter(Boolean)});
+                                                apps: agApps});
     agRender(st); toast('агента запущено');
   }catch(err){ toast(err.message,true); }
 };
 $('agStop').onclick = async ()=>{
   try{ await api('POST','/agent/stop',{}); toast('зупиняю…'); setTimeout(agPoll, 800); }catch(err){ toast(err.message,true); }
 };
+
+// Моделі для промпту: GET /agent/models (Claude - якщо є ключ у .env; Colibrì - що він обслуговує)
+let agModels = {default: '', models: []};
+function agModelInfo(){                      // обрана модель (для «за замовчуванням» - та, що в .env)
+  const id = $('agModel').value || agModels.default;
+  if(id) return agModels.models.find(m => m.id === id) || null;
+  return agModels.models.find(m => m.provider === 'colibri') || null;   // AGENT_MODEL порожній = Colibrì
+}
+function agModelHintRender(){
+  const m = agModelInfo();
+  $('agModelHint').textContent = m && !m.ready ? '⚠ ' + m.hint : '';
+}
+async function loadModels(){
+  const sel = $('agModel'), keep = sel.value || localStorage.getItem('agModel') || '';
+  try{ agModels = await api('GET','/agent/models'); }
+  catch(err){ $('agModelHint').textContent = '⚠ список моделей недоступний: ' + err.message; return; }
+  const byId = Object.fromEntries(agModels.models.filter(m => m.id).map(m => [m.id, m]));
+  const def = byId[agModels.default];
+  sel.innerHTML = '';
+  sel.add(new Option(`за замовчуванням (.env): ${def ? def.label : 'модель Colibrì'}`, ''));
+  for(const m of agModels.models){
+    if(!m.id) continue;                      // Colibrì недоступний - лише підказка нижче
+    const o = new Option(m.label + (m.ready ? '' : ' - недоступна'), m.id);
+    o.disabled = !m.ready; o.title = m.hint || '';
+    sel.add(o);
+  }
+  const off = agModels.models.find(m => !m.id && !m.ready);
+  if(off){ const o = new Option(off.label + ' - не запущений', '__off'); o.disabled = true; o.title = off.hint; sel.add(o); }
+  sel.value = [...sel.options].some(o => o.value === keep && !o.disabled) ? keep : '';
+  agModelHintRender();
+}
+$('agModel').onchange = ()=>{ localStorage.setItem('agModel', $('agModel').value); agModelHintRender(); };
+$('agModelsReload').onclick = ()=>{ loadModels(); toast('список моделей оновлено'); };
+
+// Застосунки, у які агенту дозволено вводити текст (кілька): список встановлених з /apps -> «чипи»
+const APP_NAMES = {
+  'com.instagram.barcelona': 'Threads', 'com.instagram.android': 'Instagram', 'org.telegram.messenger': 'Telegram',
+  'com.android.chrome': 'Chrome', 'com.android.settings': 'Налаштування', 'com.google.android.gm': 'Gmail',
+  'com.google.android.apps.nexuslauncher': 'Лаунчер', 'com.google.android.googlequicksearchbox': 'Google',
+  'com.google.android.youtube': 'YouTube', 'com.android.vending': 'Play Маркет',
+};
+const SERVICE_APPS = /^com\.github\.uiautomator/;          // службовий застосунок моста - не для вводу
+let agApps = JSON.parse(localStorage.getItem('agApps') || '[]');
+const appLabel = p => APP_NAMES[p] ? `${APP_NAMES[p]} (${p})` : p;
+function agAppsRender(){
+  const box = $('agAppChips');
+  box.innerHTML = '';
+  for(const p of agApps){
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.innerHTML = `<span>${APP_NAMES[p] || p}</span>${APP_NAMES[p] ? `<small>${p}</small>` : ''}`;
+    const x = document.createElement('button');
+    x.textContent = '×'; x.title = 'прибрати';
+    x.onclick = ()=>{ agApps = agApps.filter(a => a !== p); agAppsSave(); };
+    c.append(x); box.append(c);
+  }
+  $('agAppHint').style.display = agApps.length ? 'none' : '';
+  for(const o of $('agAppAdd').options) o.disabled = !!o.value && agApps.includes(o.value);
+}
+function agAppsSave(){ localStorage.setItem('agApps', JSON.stringify(agApps)); agAppsRender(); }
+async function loadAgentApps(){
+  const sel = $('agAppAdd');
+  try{
+    const [own, all] = await Promise.all([api('GET','/apps?third_party=true'), api('GET','/apps?third_party=false')]);
+    const mine = own.packages.filter(p => !SERVICE_APPS.test(p)).sort();
+    const sys = all.packages.filter(p => !own.packages.includes(p))
+      .sort((a, b) => (!APP_NAMES[a] - !APP_NAMES[b]) || a.localeCompare(b));   // знайомі - першими
+    sel.length = 1;
+    for(const [title, list] of [['Встановлені', mine], ['Системні', sys]]){
+      if(!list.length) continue;
+      const g = document.createElement('optgroup'); g.label = title;
+      for(const p of list) g.append(new Option(appLabel(p), p));
+      sel.append(g);
+    }
+  }catch(err){ toast('застосунки: ' + err.message, true); }
+  agAppsRender();
+}
+$('agAppAdd').onchange = ()=>{
+  const p = $('agAppAdd').value;
+  if(p && !agApps.includes(p)){ agApps.push(p); agAppsSave(); }
+  $('agAppAdd').value = '';
+};
+$('agAppsReload').onclick = ()=>{ loadAgentApps(); toast('список застосунків оновлено'); };
 
 // ---- apps + header ----
 async function loadApps(){
@@ -423,6 +684,8 @@ async function pollHeader(){
 // ---- init ----
 setLive(true);
 loadApps();
+loadModels();
+loadAgentApps();
 pollHeader(); setInterval(pollHeader, 2500);
 renderSteps([]);
 loadWorkflows();

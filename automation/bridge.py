@@ -14,6 +14,8 @@ Android automation bridge — HTTP API поверх uiautomator2.
     GET  /device/check?serial=…       — чи пристрій готовий (авторизований, Threads встановлено)
     GET  /info                        — інфо про пристрій
     POST /app/install  {source}       — встановити APK (локальний шлях або http-URL)
+    POST /media/upload?filename=…     — завантажити фото/відео з браузера в галерею пристрою
+    POST /media/push   {source}       — скопіювати фото/відео з локального шляху в галерею пристрою
     POST /app/start    {package}      — запустити застосунок
     POST /app/stop     {package}      — зупинити застосунок
     GET  /app/current                 — який застосунок на передньому плані
@@ -31,7 +33,8 @@ Android automation bridge — HTTP API поверх uiautomator2.
     POST /workflow/play {name, vars, watch_seconds} — відтворити (паузи 0.5-3 с, випадкові
                                         точки тапів у межах елемента) + правила «елемент → дія»
                                         (див. workflow.py: вставка даних, set_status, add_account)
-    POST /agent/run {goal, steps?, model?} — AI-агент (GELab-Zero через Ollama) виконує завдання природною мовою
+    POST /agent/run {goal, steps?, model?} — AI-агент (Claude Haiku, DeepSeek через розширення Chrome або Colibrì) виконує завдання природною мовою
+    /deepseek/* — черга запитів до DeepSeek для розширення Chrome (див. deepseek_relay.py)
     GET  /agent/status, POST /agent/stop   — журнал і зупинка агента
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
@@ -42,19 +45,23 @@ import io
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Optional
 
 import uiautomator2 as u2
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 from pathlib import Path as _Path
 from pydantic import BaseModel
 
 import flows  # готові поведінки (threads_post, ...)
 import workflow  # запис/відтворення дій і правила «з'явився елемент -> дія»
-import agent_runner  # AI-агент (GELab-Zero через Ollama), фоновий підпроцес
+import agent_runner  # AI-агент (Claude Haiku або Colibrì), фоновий підпроцес
+import deepseek_relay  # черга запитів до DeepSeek через розширення Chrome (/deepseek/*)
 import device_profile  # профіль маскування пристрою (Шар A/Б)
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
@@ -62,6 +69,7 @@ HOST = os.environ.get("ANDROID_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ANDROID_BRIDGE_PORT", "8900"))
 
 app = FastAPI(title="Android automation bridge")
+app.include_router(deepseek_relay.router)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("bridge")
@@ -667,11 +675,11 @@ def workflow_play(body: PlayBody) -> dict[str, Any]:
              len(wf.get("steps", [])), len(wf.get("rules", [])))
     return _run_behavior("workflow_play", d, workflow.play, wf, body.vars, body.watch_seconds)
 
-# ------------------------------- AI-агент (GELab-Zero через Ollama) ----
+# ------------------------------- AI-агент (Claude Haiku або Colibrì) ----
 class AgentRunBody(BaseModel):
     goal: str
     steps: int = 10               # максимум кроків агента (1-60)
-    model: Optional[str] = None   # модель Ollama; інакше UI_AGENT_MODEL / MOBILEUSE_MODEL
+    model: Optional[str] = None   # claude-... або модель Colibrì; інакше AGENT_MODEL з automation/.env
     mode: str = "ui"              # ui - лише розмітка екрана; vision - скриншоти (mobile_agent.py)
     data: Optional[dict[str, Any]] = None   # дані для полів за плейсхолдерами (лише mode=ui)
     finish_after_fill: bool = False         # завершити, щойно всі дані вписані й перевірені
@@ -715,6 +723,13 @@ def agent_status(serial: Optional[str] = None) -> dict[str, Any]:
     st = agent_runner.status(serial or DEFAULT_SERIAL)
     return st or {"running": False, "idle": True, "ready": agent_runner.available() is None,
                   "hint": agent_runner.available()}
+
+
+@app.get("/agent/models")
+def agent_models() -> dict[str, Any]:
+    """Моделі для виконання промпту: Claude (якщо є ключ у automation/.env) і ті, що обслуговує Colibrì."""
+    import local_llm
+    return local_llm.available_models()
 
 
 @app.post("/agent/stop")
@@ -803,6 +818,57 @@ class MediaBody(BaseModel):
     source: str                    # локальний шлях на хості моста (фото/відео)
     serial: Optional[str] = None
     dest_dir: Optional[str] = None
+
+
+_MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".bmp",
+    ".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm", ".avi",
+}
+
+
+@app.post("/media/upload")
+async def media_upload(
+    request: Request,
+    filename: str,
+    serial: Optional[str] = None,
+) -> dict[str, Any]:
+    """Прийняти файл із браузера потоком і додати його в галерею пристрою."""
+    raw_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    ext = _Path(raw_name).suffix.lower()
+    if ext not in _MEDIA_EXTENSIONS:
+        raise HTTPException(400, f"непідтримуваний тип файлу: {ext or raw_name}")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", _Path(raw_name).stem).strip("._-")[:80]
+    safe_name = f"{stem or 'media'}{ext}"
+
+    temp_dir = _Path(tempfile.mkdtemp(prefix="android-media-"))
+    media_path = temp_dir / safe_name
+    size = 0
+    try:
+        with media_path.open("wb") as output:
+            async for chunk in request.stream():
+                if chunk:
+                    output.write(chunk)
+                    size += len(chunk)
+        if not size:
+            raise HTTPException(400, "порожній файл")
+
+        result = await run_in_threadpool(
+            device_profile.push_media,
+            serial or DEFAULT_SERIAL,
+            str(media_path),
+        )
+        if not result.get("ok"):
+            raise HTTPException(400, result.get("error") or "media upload failed")
+        return {**result, "name": safe_name, "size": size}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"media upload: {exc}") from exc
+    finally:
+        try:
+            shutil.rmtree(temp_dir)
+        except OSError:
+            log.exception("could not remove temporary media upload directory %s", temp_dir)
 
 
 @app.post("/media/push")

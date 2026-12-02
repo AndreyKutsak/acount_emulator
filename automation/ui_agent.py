@@ -1,22 +1,23 @@
 """
 AI-агент, що керує телефоном ЛИШЕ через розмітку екрана (uiautomator dump), без скриншотів.
 
-Цикл: розмітка -> компактний список елементів -> модель Ollama обирає дію (JSON) ->
+Цикл: розмітка -> компактний список елементів -> модель обирає дію (JSON) ->
 виконуємо (тап у випадкову точку ВСЕРЕДИНІ елемента, паузи 0.5-3 с) -> нова розмітка.
 Координати беруться з розмітки, тож модель не вгадує, куди клікати, і їй не потрібен
-зір: підходить будь-яка текстова модель Ollama.
+зір: підходить будь-яка текстова модель.
 
 Запуск (venv моста, бо потрібен лише uiautomator2):
     .venv\\Scripts\\python.exe ui_agent.py "Відкрий Налаштування і зайди в Wi-Fi" --steps 10
     .venv\\Scripts\\python.exe ui_agent.py --dump      # показати, що бачить агент, без моделі
 
-Змінні: OLLAMA_HOST=http://127.0.0.1:11434, UI_AGENT_MODEL, ANDROID_SERIAL,
-UI_AGENT_CTX (6144 для GELab, 8192 для інших).
+Модель за замовчуванням - AGENT_MODEL з automation/.env (claude-haiku-5-5 - Claude API; порожньо -
+модель, яку обслуговує локальний Colibrì), див. local_llm.py: англійський промпт, відповідь - JSON.
 
-Модель за замовчуванням - GELab-Zero-4B (GELAB_MODEL). Для неї розмітка подається в її рідному
+Змінні: UI_AGENT_MODEL (перекриває AGENT_MODEL), ANTHROPIC_API_KEY, COLIBRI_URL, COLIBRI_MODEL, ANDROID_SERIAL.
+
+Якщо в Colibrì завантажено GELab-Zero (є "gelab" у назві моделі), розмітка подається в її рідному
 форматі: китайський промпт GELab, дії `action:CLICK<TAB>point:x,y`, координати 0-1000; точка
-прив'язується до елемента розмітки, тож запобіжники нижче працюють так само. Інші моделі
-отримують англійський промпт з JSON-схемою.
+прив'язується до елемента розмітки, тож запобіжники нижче працюють так само.
 
 Обмеження: не бачить того, чого немає в розмітці (вебвʼю, ігри, картинки без підпису, капчі).
 Агент сам обирає дії — пробуйте на емуляторі/тестовому акаунті.
@@ -35,19 +36,14 @@ import xml.etree.ElementTree as ET
 from typing import Any, Callable, Optional
 
 import humanize
-
-OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-GELAB_MODEL = "hf.co/bartowski/stepfun-ai_GELab-Zero-4B-preview-GGUF:Q4_K_M"
-
+import local_llm
 
 def is_gelab(model: Optional[str]) -> bool:
     return "gelab" in (model or "").lower()
 
 
-MODEL = os.environ.get("UI_AGENT_MODEL") or GELAB_MODEL
+MODEL = local_llm.default_model("UI_AGENT_MODEL")     # з .env (AGENT_MODEL); "" - модель Colibrì
 SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
-# GELab на GTX 1660 Ti 6 ГБ: з 8192 частина шарів іде на CPU (повільно), 6144 ще вміщається на GPU
-NUM_CTX = int(os.environ.get("UI_AGENT_CTX") or (6144 if is_gelab(MODEL) else 8192))
 MAX_ITEMS = 70
 MIN_SIDE = 6                                       # px: тонші елементи - обрізані краєм екрана
 SKIP_PACKAGES = {"com.android.systemui"}          # статус-бар і навігація: для них є back/home
@@ -250,12 +246,27 @@ GUARD = os.environ.get("UI_AGENT_GUARD", "1") != "0"
 FREE_TEXT = os.environ.get("UI_AGENT_FREE_TEXT", "0") == "1"      # дозволити моделі вводити будь-який текст
 
 
-def text_authorized(text: str, goal: str, data: dict[str, Any]) -> bool:
-    """Модель може вводити лише те, що є в завданні або наданих даних - не вигадувати значення."""
+# Завдання «напиши пост / придумай коментар»: текст має скласти сама модель, його немає в завданні.
+COMPOSE_RE = re.compile(
+    r"напиш|написа|склад(?:и|іть|ай)\b|придума|згенеруй|сформулюй|сочини|створи\w*\s+(?:\w+\s+)?(?:пост|допис|тред|коментар)"
+    r"|\b(?:write|compose|draft|generate|come up with)\b|\bcreate (?:a |an )?(?:post|thread|comment)\b", re.I)
+
+
+def compose_allowed(goal: str) -> bool:
+    """Чи просить завдання саме скласти текст (тоді модель не обмежена словами із завдання)."""
+    return FREE_TEXT or bool(COMPOSE_RE.search(goal or ""))
+
+
+def text_authorized(text: str, goal: str, data: dict[str, Any], target: Optional[dict[str, Any]] = None) -> bool:
+    """Модель може вводити лише те, що є в завданні або наданих даних - не вигадувати значення.
+    Виняток: завдання просить щось написати. Пароль і далі лише з даних, вигаданим не буває."""
     t = _squash(text)
-    if not t or FREE_TEXT:
+    if not t:
         return True
-    return t in _squash(goal) or any(t == _squash(str(v)) for v in data.values())
+    if t in _squash(goal) or any(t == _squash(str(v)) for v in data.values()):
+        return True
+    secret = bool(target and target.get("field") and target["field"]["password"])
+    return compose_allowed(goal) and not secret
 
 
 def empty_fields(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -310,6 +321,8 @@ FIELD_PATTERNS: list[tuple[str, str]] = [
     ("email", r"e-?mail|електронн|почт|пошт"),
     ("phone", r"phone|mobile|\btel\b|телефон|номер"),
     ("username", r"user.?name|login|handle|нік|логін|логин|користувач|пользоват"),
+    # код з листа/SMS на екрані підтвердження (ключ "code" - лише для фази введення коду)
+    ("code", r"\bcode\b|\bкод\b|\bкод[уі]\b"),
 ]
 
 
@@ -336,9 +349,12 @@ def match_field(it: dict[str, Any], data: dict[str, Any]) -> Optional[tuple[str,
 
     if f["password"] or re.search(r"pass.?word|пароль", hay):
         return have("password")
-    # комбіноване поле входу: «Phone number, username or email»
+    # комбіноване поле: «Phone number, username or email» (вхід) або «Mobile number or email» (реєстрація).
+    # Логін - лише якщо поле саме його згадує; без цього слова (форма реєстрації) пріоритет у пошти.
     if re.search(r"phone|mobile|телефон", hay) and re.search(r"user.?name|e-?mail|логін|логин|пошт|почт", hay):
-        return have("username") or have("email") or have("phone")
+        if re.search(r"user.?name|логін|логин", hay):
+            return have("username") or have("email") or have("phone")
+        return have("email") or have("phone") or have("username")
     for key, pat in FIELD_PATTERNS:
         if re.search(pat, hay):
             hit = have(key)
@@ -377,82 +393,56 @@ def signature(items: list[dict[str, Any]]) -> str:
 
 
 # --------------------------------------------------------------- модель ----
+# Знайомі пакети -> назва для моделі. Без підпису модель не впізнає пакет: Threads
+# (com.instagram.barcelona) з екраном входу через Instagram вона вважала «не тим застосунком».
+APP_LABELS = {
+    "com.instagram.barcelona": "Threads; its login/account screens mention Instagram - it is still Threads",
+    "com.instagram.android": "Instagram", "org.telegram.messenger": "Telegram",
+    "com.android.chrome": "Chrome", "com.android.settings": "Settings", "com.google.android.gm": "Gmail",
+    "com.google.android.apps.nexuslauncher": "home screen / launcher",
+    "com.google.android.googlequicksearchbox": "Google Search", "com.google.android.youtube": "YouTube",
+    "com.android.vending": "Play Store", "com.google.android.calendar": "Calendar",
+    "com.google.android.apps.photos": "Photos", "com.google.android.contacts": "Contacts",
+    "com.google.android.dialer": "Phone", "com.google.android.apps.messaging": "Messages",
+    "com.google.android.deskclock": "Clock", "com.google.android.apps.maps": "Maps",
+    "com.android.camera2": "Camera", "com.google.android.documentsui": "Files",
+}
+
+
+def app_label(pkg: str) -> str:
+    name = APP_LABELS.get(pkg)
+    return f"{pkg} ({name})" if name else pkg
+
+
 def build_messages(goal: str, app: str, items: list[dict[str, Any]], history: list[str],
                    apps: Optional[list[str]] = None, autofill: bool = False,
                    allowed: Optional[list[str]] = None, data_done: bool = False) -> list[dict]:
     hist = "\n".join(history[-10:]) if history else "(nothing yet)"
-    apps_s = f"Launchable apps (for open_app): {', '.join(apps)}\n\n" if apps else ""
+    apps_s = f"Launchable apps (for open_app): {', '.join(map(app_label, apps))}\n\n" if apps else ""
     auto_s = ("Autofill is ON: the system fills EMPTY fields whose placeholder matches the known data "
               "(you never see the data). Do NOT type into such fields yourself; handle everything else "
               "(navigation, other fields from the task text).\n"
               + ("All known data is already entered: if the task needs nothing else, use done.\n"
                  if data_done else "")
-              + "Never invent values: type only text that appears in the task.\n\n") if autofill else ""
+              + ("Never invent values (names, emails, passwords): type only text that appears in the task"
+                 + (", except the text you are asked to write.\n\n" if compose_allowed(goal) else ".\n\n"))
+              ) if autofill else ""
+    if compose_allowed(goal):
+        auto_s += ("The task asks you to WRITE text (post, comment): compose it yourself in the language of the task, "
+                   "short and natural, and type it into the composer with one \"type\" action. "
+                   "Never type passwords or personal data you were not given.\n\n")
     where = ""
     if allowed:
-        ok = "OK" if app in allowed else f"WRONG APP - go back to {allowed[0]} before typing"
-        where = f"Text may be typed ONLY in: {', '.join(allowed)} (current app status: {ok})\n"
+        ok = "OK" if app in allowed else f"WRONG APP - go back to {app_label(allowed[0])} before typing"
+        where = f"Text may be typed ONLY in: {', '.join(map(app_label, allowed))} (current app status: {ok})\n"
     user = (f"Task: {goal}\n\n{apps_s}{auto_s}Steps done so far:\n{hist}\n\n{fields_summary(items)}"
-            f"Current app: {app}\n{where}Screen elements:\n{render(items)}\n\nNext action (JSON):")
+            f"Current app: {app_label(app)}\n{where}Screen elements:\n{render(items)}\n\nNext action (JSON):")
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 
-_thinking_cache: dict[str, bool] = {}
-
-
-def _supports_thinking(model: str) -> bool:
-    import requests
-
-    if model not in _thinking_cache:
-        try:
-            caps = requests.post(f"{OLLAMA_HOST}/api/show", json={"model": model}, timeout=20).json()
-            _thinking_cache[model] = "thinking" in (caps.get("capabilities") or [])
-        except Exception:  # noqa: BLE001
-            _thinking_cache[model] = False
-    return _thinking_cache[model]
-
-
-def ollama_chat(messages: list[dict], model: str = MODEL) -> str:
-    """Нативний /api/chat: JSON-схема відповіді, малий контекст (інакше Ollama бере
-    128K+ і десятки ГБ пам'яті), без «роздумів» у думаючих моделей."""
-    import requests
-
-    body: dict[str, Any] = {
-        "model": model, "messages": messages, "stream": False, "format": DECISION_SCHEMA,
-        "keep_alive": "5m",
-        "options": {"temperature": 0.1, "num_ctx": NUM_CTX, "repeat_penalty": 1.1, "num_predict": 300},
-    }
-    if is_gelab(model):
-        # рідний текстовий формат GELab (не JSON); <THINK> + дія вміщаються в 512 токенів
-        del body["format"]
-        body["options"].update(num_predict=512, num_gpu=int(os.environ.get("GELAB_NUM_GPU", "99")))
-        body["options"].pop("repeat_penalty")
-        if not GELAB_THINK:
-            # Ollama продовжує останнє повідомлення асистента: порожній <THINK> - і модель одразу дає дію
-            body["messages"] = messages + [{"role": "assistant", "content": GELAB_PREFILL}]
-    elif _supports_thinking(model):
-        # Qwen3 «думає» навіть з think=false: без запасу токенів роздуми з'їдають
-        # увесь ліміт, і відповідь приходить порожньою.
-        body["think"] = False
-        body["options"]["num_predict"] = 2048
-    last: Optional[Exception] = None
-    for attempt in range(4):
-        try:
-            r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=300)
-            if r.status_code >= 500 and attempt < 3:
-                last = RuntimeError(f"Ollama {r.status_code}: {r.text[:120]}")
-                time.sleep(3 * (attempt + 1))
-                continue
-            if r.status_code >= 400:
-                raise RuntimeError(f"Ollama {r.status_code}: {r.text[:200]}")
-            content = r.json().get("message", {}).get("content", "")
-            if body["messages"] is not messages and not content.lstrip().startswith("<"):
-                content = GELAB_PREFILL + content     # повернути підставлений початок для розбору
-            return content
-        except (requests.ConnectionError, requests.Timeout) as exc:   # служба перезапускається
-            last = exc
-            time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"Ollama недоступна: {last}")
+def chat(messages: list[dict], model: str = MODEL) -> str:
+    """Відповідь моделі (Claude або Colibrì - за назвою). Формат GELab (<THINK> + дія) довший за JSON."""
+    return local_llm.chat(messages, model or None, max_tokens=512 if is_gelab(model) else 300)
 
 
 def parse_decision(raw: str, n_items: int) -> dict[str, Any]:
@@ -489,9 +479,6 @@ SNAP_RADIUS = 60          # 0-1000: наскільки далеко від ел�
 # тому GELab бачить скорочений список: лише елементи з підписом або поля, короткі підписи.
 GELAB_MAX_ITEMS = int(os.environ.get("GELAB_MAX_ITEMS", "45"))
 GELAB_LABEL = 48
-# Без «роздумів» <THINK> відповідь генерується ~1 с замість ~5 с. GELAB_THINK=1 - повернути роздуми.
-GELAB_THINK = os.environ.get("GELAB_THINK", "0") == "1"
-GELAB_PREFILL = "<THINK></THINK>\nexplain:"
 # У GELab немає дії «Назад»/«Додому»: показуємо їх як кнопки внизу екрана (системна навігація
 # з розмітки вирізана), а тап по них виконується як справжня кнопка Android.
 NAV_BUTTONS = (("back", "Back (system button: previous screen)", 0, 333),
@@ -579,7 +566,11 @@ def build_gelab_messages(goal: str, app: str, items: list[dict[str, Any]], histo
         notes.append("Autofill is ON: the system itself types the known data into EMPTY fields whose name matches "
                      "(you never see the data). Do not TYPE into such fields; handle navigation and other fields."
                      + (" All known data is already entered: if nothing else is needed, use COMPLETE." if data_done else "")
-                     + " Never invent values: TYPE only text that appears in the task.")
+                     + (" Never invent values (names, emails, passwords): TYPE only text that appears in the task"
+                        + (", except the text you are asked to write." if compose_allowed(goal) else ".")))
+    if compose_allowed(goal):
+        notes.append("The task asks you to WRITE text (post, comment): compose it yourself in the language of the task, "
+                     "short and natural, and enter it with one TYPE action. Never type passwords or personal data.")
     if allowed:
         ok = "OK" if app in allowed else f"WRONG APP - go back to {allowed[0]} before typing"
         notes.append(f"Text may be typed ONLY in: {', '.join(allowed)} (current app status: {ok}).")
@@ -851,7 +842,7 @@ def run(dev, goal: str, steps: int = 10, llm: Optional[Callable[[list[dict]], st
     `fmt` - формат спілкування з моделлю: "gelab" або "json". За замовчуванням - за назвою
     MODEL; якщо `llm` підставлено (тести) - "json"."""
     gelab = fmt == "gelab" if fmt else (llm is None and is_gelab(MODEL))
-    llm = llm or ollama_chat
+    llm = llm or chat
     gelab_summary = ""                                # історія, яку GELab сам пише після кожного кроку
     data = data or {}
     allowed = list(allowed_apps or [])
@@ -954,7 +945,7 @@ def run(dev, goal: str, steps: int = 10, llm: Optional[Callable[[list[dict]], st
                 out(f"    ⛔ {msg}")
                 history.append(f"step {step + 1}: {what} -> {msg}")
                 continue
-            if GUARD and not auto and not text_authorized(str(dec.get("text", "")), goal, data):
+            if GUARD and not auto and not text_authorized(str(dec.get("text", "")), goal, data, tgt):
                 msg = ("BLOCKED type: this text is not in the task and not in the known data - do not invent "
                        "values. Skip this field or finish with done.")
                 out(f"    ⛔ {msg}")
@@ -1063,7 +1054,7 @@ def _finish(out: Callable[[str], None], status: str, n: int, msg: str) -> dict[s
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(description="AI-агент лише по розмітці екрана (Ollama)")
+    ap = argparse.ArgumentParser(description="AI-агент лише по розмітці екрана (Colibrì)")
     ap.add_argument("goal", nargs="?", help="завдання природною мовою")
     ap.add_argument("--steps", type=int, default=10)
     ap.add_argument("--dump", action="store_true", help="лише показати елементи екрана")
@@ -1089,8 +1080,15 @@ if __name__ == "__main__":
     if not a.goal:
         ap.error("потрібне завдання або --dump")
     apps_cli = a.app or [x for x in os.environ.get("UI_AGENT_APPS", "").split(",") if x.strip()]
-    print(f"goal={a.goal!r} model={MODEL} serial={SERIAL} (лише розмітка{', формат GELab' if is_gelab(MODEL) else ''}, ctx={NUM_CTX}) ключі даних={sorted(field_data)} застосунки={apps_cli or 'за першим введенням'}", flush=True)
+    try:                                              # одразу ясно, якщо Colibrì не запущений
+        shown, backend = local_llm.describe(MODEL)
+    except RuntimeError as exc:
+        _finish(lambda s: print(s, flush=True), "FAILED", 0, str(exc))
+        sys.exit(1)
+    print(f"goal={a.goal!r} model={shown} serial={SERIAL} ({backend}, лише розмітка{', формат GELab' if is_gelab(MODEL) else ''}) ключі даних={sorted(field_data)} застосунки={apps_cli or 'за першим введенням'}", flush=True)
     res = run(device, a.goal, a.steps, out=lambda s: print(s, flush=True), data=field_data,
               allowed_apps=[x.strip() for x in apps_cli],
               finish_after_fill=a.finish_after_fill or os.environ.get("UI_AGENT_FINISH_AFTER_FILL") == "1")
+    if local_llm.usage_line():
+        print(local_llm.usage_line(), flush=True)
     sys.exit(0 if res["status"] == "FINISHED" else 1)

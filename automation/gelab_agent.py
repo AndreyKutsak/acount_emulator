@@ -6,28 +6,19 @@
 у mobile-use "Qwen"-агент для цієї моделі не підходить: вона навчена на власному форматі
 `action:CLICK<TAB>point:x,y`.
 
-Модель: hf.co/bartowski/stepfun-ai_GELab-Zero-4B-preview-GGUF:Q4_K_M (ollama list).
+Працює, коли модель - GELab-Zero (є "gelab" у назві моделі); запити - через local_llm.
 Промпт і розбір відповіді відтворені з https://github.com/stepfun-ai/gelab-zero
 (copilot_tools/parser_0920_summary.py).
-
-Змінні: OLLAMA_URL (/v1 відкидається), GELAB_CTX=4096, GELAB_NUM_GPU=99.
-Контекст 4096 і num_gpu=99 потрібні, щоб на GTX 1660 Ti 6 ГБ модель повністю лежала на GPU:
-із 8192 частина шарів іде на CPU. Тому викликаємо нативний /api/chat (через /v1 options ігноруються).
 """
 from __future__ import annotations
 
 import base64
 import io
-import os
 import re
 import time
 from collections import OrderedDict
 from typing import Any, Callable, Optional
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/v1")
-OLLAMA_HOST = re.sub(r"/v1/?$", "", OLLAMA_URL).rstrip("/")
-NUM_CTX = int(os.environ.get("GELAB_CTX", "4096"))
-NUM_GPU = int(os.environ.get("GELAB_NUM_GPU", "99"))
 SAME_ACTION_LIMIT = 3          # стільки однакових дій поспіль = агент застряг
 
 TASK_DEFINE_PROMPT = """你是一个手机 GUI-Agent 操作专家，你需要根据用户下发的任务、手机屏幕截图和交互操作的历史记录，借助既定的动作空间与手机进行交互，从而完成用户的任务。
@@ -133,29 +124,10 @@ def validate(act: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------- модель ----
-def ollama_chat(model: str, prompt: str, png_b64: str) -> str:
-    import requests
+def chat(model: str, prompt: str, png_b64: str) -> str:
+    import local_llm
 
-    body = {
-        "model": model, "stream": False, "keep_alive": "5m",
-        "messages": [{"role": "user", "content": prompt, "images": [png_b64]}],
-        "options": {"temperature": 0.1, "num_ctx": NUM_CTX, "num_gpu": NUM_GPU, "num_predict": 512},
-    }
-    last: Optional[Exception] = None
-    for attempt in range(3):
-        try:
-            r = requests.post(f"{OLLAMA_HOST}/api/chat", json=body, timeout=600)
-            if r.status_code >= 500 and attempt < 2:
-                last = RuntimeError(f"Ollama {r.status_code}: {r.text[:120]}")
-                time.sleep(3 * (attempt + 1))
-                continue
-            if r.status_code >= 400:
-                raise RuntimeError(f"Ollama {r.status_code}: {r.text[:200]}")
-            return r.json().get("message", {}).get("content", "")
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            last = exc
-            time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"Ollama недоступна: {last}")
+    return local_llm.chat([local_llm.image_message(prompt, png_b64)], model or None, max_tokens=512)
 
 
 def png_b64(img) -> str:
@@ -229,7 +201,7 @@ def run(env, goal: str, steps: int, model: str,
         llm: Optional[Callable[[str, str, str], str]] = None,
         out: Callable[[str], None] = lambda s: print(s, flush=True)) -> int:
     """0 - завдання виконано (COMPLETE), 1 - ні."""
-    llm = llm or ollama_chat
+    llm = llm or chat
     width, height = env.window_size
     summary, last_sig, same = "", None, 0
     for n in range(1, steps + 1):

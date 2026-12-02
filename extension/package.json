@@ -1,0 +1,13 @@
+{
+  "name": "deepseek-chrome-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Розширення Chrome: чат з DeepSeek через deepseek-driver (веб-версія, акаунт користувача)",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "deepseek-driver": "0.1.0"
+  }
+}

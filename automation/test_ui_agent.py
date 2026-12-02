@@ -153,6 +153,18 @@ class MatchTest(unittest.TestCase):
         self.assertIsNone(ui_agent.match_field(field("Bio"), self.DATA))
         self.assertIsNone(ui_agent.match_field(field("Password"), {"email": "a@b.c"}))   # даних немає
 
+    def test_signup_combined_field_prefers_email_over_username(self):
+        # форма реєстрації: «Mobile number or email» без слова username - вписуємо пошту, а не логін
+        self.assertEqual(ui_agent.match_field(field("Mobile number or email"), self.DATA)[1], "a@b.c")
+        self.assertEqual(ui_agent.match_field(field("Phone number or email address"), self.DATA)[1], "a@b.c")
+        self.assertEqual(ui_agent.match_field(field("Mobile number or email"), {"username": "alex.m"})[1], "alex.m")
+
+    def test_confirmation_code_field(self):
+        for hint in ("Confirmation code", "Enter the 6-digit code", "Security code", "Код підтвердження", "Введіть код"):
+            hit = ui_agent.match_field(field(hint), {"code": "482913"})
+            self.assertEqual(hit, ("code", "482913"), hint)
+        self.assertIsNone(ui_agent.match_field(field("Confirmation code"), {"email": "a@b.c"}))
+
     def test_full_name_falls_back_to_first_plus_last(self):
         self.assertEqual(ui_agent.match_field(field("Full name"), self.DATA)[1], "Alex Morgan")
 
@@ -418,21 +430,6 @@ class FormattingAndDuplicateTest(unittest.TestCase):
         self.assertIsNone(ui_agent.pick_autofill([a, b], {"phone": "5550100"}, {}))
         self.assertEqual(ui_agent.pick_autofill([a, b], {"phone": "5551234"}, {})[0], 1)   # інше значення - можна
 
-    def test_ollama_chat_retries_after_connection_error(self):
-        import requests
-        calls = []
-
-        def fake_post(url, json=None, timeout=None):
-            calls.append(url)
-            if "/api/show" in url:
-                return mock.Mock(json=lambda: {"capabilities": []})
-            if len([c for c in calls if "/api/chat" in c]) < 3:
-                raise requests.ConnectionError("down")
-            return mock.Mock(status_code=200, json=lambda: {"message": {"content": "{}"}})
-
-        with mock.patch("requests.post", fake_post), mock.patch("ui_agent.time.sleep", lambda s: None):
-            self.assertEqual(ui_agent.ollama_chat([{"role": "user", "content": "x"}], model="m"), "{}")
-
 
 class ScrollAndOverwriteTest(unittest.TestCase):
     def setUp(self):
@@ -502,6 +499,41 @@ class InventedTextTest(unittest.TestCase):
             ui_agent.run(dev, "Open the app and wait", 3, llm=lambda m: next(answers), out=lines.append)
         self.assertIn("do not invent", "\n".join(lines))
         self.assertNotIn(("type", "made up value"), dev.calls)
+
+
+class ComposeTextTest(unittest.TestCase):
+    POST = "Запусти Threads і напиши пост, який привертає увагу"
+
+    def test_compose_detected_from_task(self):
+        for goal in (self.POST, "Придумай коментар до поста", "Write a short post about work",
+                     "створи пост про роботу"):
+            self.assertTrue(ui_agent.compose_allowed(goal), goal)
+        for goal in ("Вподобай 10 постів", "Open the app and wait", "Складний вхід"):
+            self.assertFalse(ui_agent.compose_allowed(goal), goal)
+
+    def test_composed_text_allowed_but_never_for_password(self):
+        pwd = {"field": {"password": True, "filled": False}}
+        txt = {"field": {"password": False, "filled": False}}
+        self.assertTrue(ui_agent.text_authorized("Шукаю роботу 💼", self.POST, {}, txt))
+        self.assertFalse(ui_agent.text_authorized("Шукаю роботу 💼", self.POST, {}, pwd))
+        self.assertFalse(ui_agent.text_authorized("Шукаю роботу 💼", "Вподобай пости", {}, txt))
+        with mock.patch.object(ui_agent, "FREE_TEXT", True):
+            self.assertFalse(ui_agent.text_authorized("secret", "g", {}, pwd))
+
+    def test_run_types_composed_post(self):
+        with mock.patch("ui_agent.time.sleep", lambda s: None), mock.patch("ui_agent.humanize.time.sleep", lambda s: None):
+            dev = FakeDevice([form_xml()])
+            answers = iter([reply(action="type", index=0, text="Шукаю роботу 💼 Діліться вакансіями!"),
+                            reply(action="done", text="ok")])
+            lines = []
+            ui_agent.run(dev, self.POST, 3, llm=lambda m: next(answers), out=lines.append)
+        self.assertNotIn("BLOCKED type: this text is not in the task", "\n".join(lines))
+        self.assertIn(("type", "Шукаю роботу 💼 Діліться вакансіями!"), dev.calls)
+
+    def test_prompt_tells_model_to_write(self):
+        msgs = ui_agent.build_messages(self.POST, "app", [], [])
+        self.assertIn("WRITE text", msgs[1]["content"])
+        self.assertNotIn("WRITE text", ui_agent.build_messages("Вподобай пости", "app", [], [])[1]["content"])
 
 
 class FinishAfterFillTest(unittest.TestCase):
@@ -731,19 +763,16 @@ class GelabTest(unittest.TestCase):
         self.assertEqual(res["status"], "FINISHED")
         self.assertNotIn("BLOCKED", prompts[-1])                                 # історія нового пункту чиста
 
-    def test_ollama_prefills_empty_think(self):
-        bodies = []
 
-        def fake_post(url, json=None, timeout=None):
-            bodies.append(json)
-            return mock.Mock(status_code=200, json=lambda: {"message": {"content": "e\taction:WAIT\tsummary:s"}})
+class AppLabelTest(unittest.TestCase):
+    def test_known_packages_get_names_in_prompt(self):
+        msgs = ui_agent.build_messages("goal", "com.instagram.barcelona", [], [],
+                                       apps=["com.instagram.barcelona", "com.example.x"],
+                                       allowed=["com.instagram.barcelona"])
+        user = msgs[-1]["content"]
+        self.assertIn("Current app: com.instagram.barcelona (Threads", user)
+        self.assertIn("com.example.x", user)
+        self.assertNotIn("com.example.x (", user)
 
-        msgs = [{"role": "user", "content": "x"}]
-        with mock.patch("requests.post", fake_post), mock.patch.object(ui_agent, "GELAB_THINK", False):
-            out = ui_agent.ollama_chat(msgs, model=ui_agent.GELAB_MODEL)
-        self.assertEqual(bodies[0]["messages"][-1], {"role": "assistant", "content": ui_agent.GELAB_PREFILL})
-        self.assertEqual(msgs, [{"role": "user", "content": "x"}])               # вхідний список не змінено
-        self.assertEqual(out, ui_agent.GELAB_PREFILL + "e\taction:WAIT\tsummary:s")
-        with mock.patch("requests.post", fake_post), mock.patch.object(ui_agent, "GELAB_THINK", True):
-            ui_agent.ollama_chat(msgs, model=ui_agent.GELAB_MODEL)
-        self.assertEqual(bodies[1]["messages"], msgs)
+    def test_unknown_package_kept_as_is(self):
+        self.assertEqual(ui_agent.app_label("com.foo"), "com.foo")
