@@ -38,6 +38,8 @@ Android automation bridge — HTTP API поверх uiautomator2.
     GET  /agent/status, POST /agent/stop   — журнал і зупинка агента
     GET  /screenshot                  — PNG поточного екрана
     GET  /hierarchy                   — XML усього UI-дерева
+    GET  /browser, /browser/*         — браузери ManyFaces (Chromium): трансляція, керування, агент
+                                        (див. browser_bridge.py)
 """
 from __future__ import annotations
 
@@ -63,6 +65,7 @@ import workflow  # запис/відтворення дій і правила «
 import agent_runner  # AI-агент (Claude Haiku або Colibrì), фоновий підпроцес
 import deepseek_relay  # черга запитів до DeepSeek через розширення Chrome (/deepseek/*)
 import device_profile  # профіль маскування пристрою (Шар A/Б)
+import browser_bridge  # браузери ManyFaces (Chromium через CDP): /browser/*
 
 DEFAULT_SERIAL = os.environ.get("ANDROID_SERIAL", "emulator-5554")
 HOST = os.environ.get("ANDROID_BRIDGE_HOST", "127.0.0.1")
@@ -70,11 +73,13 @@ PORT = int(os.environ.get("ANDROID_BRIDGE_PORT", "8900"))
 
 app = FastAPI(title="Android automation bridge")
 app.include_router(deepseek_relay.router)
+app.include_router(browser_bridge.router)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("bridge")
 # Опитування панелі — шум; логуємо їх лише коли щось пішло не так.
-_QUIET_PATHS = {"/health", "/screenshot", "/hierarchy", "/devices", "/app/current"}
+_QUIET_PATHS = {"/health", "/screenshot", "/hierarchy", "/devices", "/app/current",
+                "/browser/screenshot", "/browser/info", "/browser/sessions", "/browser/agent/status"}
 
 
 @app.middleware("http")
@@ -119,6 +124,25 @@ def _serial_present(serial: str) -> bool:
         return False
 
 
+def default_serial() -> str:
+    """Пристрій для запитів без ?serial= (панель, агент, сценарії).
+
+    ANDROID_SERIAL (за замовчуванням emulator-5554), якщо він є в adb. Інакше,
+    коли підключено рівно один пристрій (наприклад, фізичний телефон по USB), -
+    він: панель не повинна показувати порожній екран лише тому, що емулятор
+    вимкнено. Кілька пристроїв без емулятора за замовчуванням - не вгадуємо.
+    """
+    import adbutils
+
+    try:
+        serials = [d.serial for d in adbutils.adb.device_list()]
+    except Exception:  # noqa: BLE001
+        return DEFAULT_SERIAL
+    if DEFAULT_SERIAL in serials or len(serials) != 1:
+        return DEFAULT_SERIAL
+    return serials[0]
+
+
 def dev(serial: Optional[str] = None) -> u2.Device:
     """Повернути (за потреби — створити) підключення до пристрою.
 
@@ -134,7 +158,7 @@ def dev(serial: Optional[str] = None) -> u2.Device:
     u2.connect()/Device.__init__ усередині ретраять і можуть зависати на
     десятки секунд (і тримати лок) замість швидкого фейла.
     """
-    s = serial or DEFAULT_SERIAL
+    s = serial or default_serial()
     with _lock_for(s):
         d = _devices.get(s)
         if d is not None:
@@ -207,7 +231,7 @@ def panel() -> FileResponse:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    serial = DEFAULT_SERIAL
+    serial = default_serial()
     try:
         d = dev(serial)
         return {"ok": True, "serial": serial, "connected": True,
@@ -316,10 +340,10 @@ def devices(details: bool = False, package: Optional[str] = None) -> dict[str, A
 
     if not details:
         out = [{"serial": dv.serial, "state": "device"} for dv in adbutils.adb.device_list()]
-        return {"devices": out, "default": DEFAULT_SERIAL}
+        return {"devices": out, "default": default_serial()}
     pkgs = REQUIRED_PACKAGES + ([package] if package and package not in REQUIRED_PACKAGES else [])
     out = [_device_details(i.serial, i.state, i.tags, pkgs) for i in adbutils.adb.list(extended=True)]
-    return {"devices": out, "default": DEFAULT_SERIAL, "required": pkgs}
+    return {"devices": out, "default": default_serial(), "required": pkgs}
 
 
 @app.get("/device/check")
@@ -627,12 +651,12 @@ def workflow_record_start(body: RecordStartBody) -> dict[str, Any]:
 
 @app.get("/workflow/record/status")
 def workflow_record_status(serial: Optional[str] = None) -> dict[str, Any]:
-    return workflow.record_status(serial or DEFAULT_SERIAL)
+    return workflow.record_status(serial or default_serial())
 
 
 @app.post("/workflow/record/stop")
 def workflow_record_stop(body: Optional[RecordStopBody] = None) -> dict[str, Any]:
-    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    serial = (body.serial if body else None) or default_serial()
     return _wf_call(workflow.record_stop, serial, body.save if body else True)
 
 
@@ -720,7 +744,7 @@ def agent_run(body: AgentRunBody) -> dict[str, Any]:
 
 @app.get("/agent/status")
 def agent_status(serial: Optional[str] = None) -> dict[str, Any]:
-    st = agent_runner.status(serial or DEFAULT_SERIAL)
+    st = agent_runner.status(serial or default_serial())
     return st or {"running": False, "idle": True, "ready": agent_runner.available() is None,
                   "hint": agent_runner.available()}
 
@@ -734,7 +758,7 @@ def agent_models() -> dict[str, Any]:
 
 @app.post("/agent/stop")
 def agent_stop(body: Optional[SerialBody] = None) -> dict[str, Any]:
-    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    serial = (body.serial if body else None) or default_serial()
     return {"stopped": agent_runner.stop(serial)}
 
 
@@ -754,15 +778,15 @@ def device_defaults() -> dict[str, Any]:
 @app.get("/device/profile")
 def device_profile_get(serial: Optional[str] = None, key: Optional[str] = None) -> dict[str, Any]:
     """Збережений профіль за ключем key (per-профіль) або за serial (інакше дефолтний)."""
-    store_key = key or serial or DEFAULT_SERIAL
-    return {"key": store_key, "serial": serial or DEFAULT_SERIAL,
+    store_key = key or serial or default_serial()
+    return {"key": store_key, "serial": serial or default_serial(),
             "profile": device_profile.get_profile(store_key)}
 
 
 @app.put("/device/profile")
 def device_profile_put(body: DeviceProfileBody) -> dict[str, Any]:
     """Зберегти (відредагований) профіль за ключем key (per-профіль) або за serial."""
-    store_key = body.key or body.serial or DEFAULT_SERIAL
+    store_key = body.key or body.serial or default_serial()
     if not body.profile:
         raise HTTPException(400, "profile обов'язковий")
     return {"key": store_key, "profile": device_profile.save_profile(store_key, body.profile)}
@@ -771,7 +795,7 @@ def device_profile_put(body: DeviceProfileBody) -> dict[str, Any]:
 @app.get("/device/current")
 def device_current(serial: Optional[str] = None) -> dict[str, Any]:
     """Фактичні параметри, прочитані з пристрою (що бачать застосунки)."""
-    return device_profile.read_current(serial or DEFAULT_SERIAL)
+    return device_profile.read_current(serial or default_serial())
 
 
 def _only_emulator(serial: str) -> None:
@@ -787,7 +811,7 @@ def device_apply(body: Optional[DeviceProfileBody] = None) -> dict[str, Any]:
 
     serial — adb-ціль; key — ключ сховища (per-профіль), якщо profile не передано.
     """
-    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    serial = (body.serial if body else None) or default_serial()
     _only_emulator(serial)
     prof = body.profile if (body and body.profile) else None
     key = body.key if body else None
@@ -804,7 +828,7 @@ def device_apply_persistent(body: Optional[DeviceProfileBody] = None) -> dict[st
     Модифікує системний розділ і перезавантажує емулятор. serial — adb-ціль;
     key — ключ сховища (per-профіль), якщо profile не передано.
     """
-    serial = (body.serial if body else None) or DEFAULT_SERIAL
+    serial = (body.serial if body else None) or default_serial()
     _only_emulator(serial)
     prof = body.profile if (body and body.profile) else None
     key = body.key if body else None
@@ -854,7 +878,7 @@ async def media_upload(
 
         result = await run_in_threadpool(
             device_profile.push_media,
-            serial or DEFAULT_SERIAL,
+            serial or default_serial(),
             str(media_path),
         )
         if not result.get("ok"):
@@ -874,7 +898,7 @@ async def media_upload(
 @app.post("/media/push")
 def media_push(body: MediaBody) -> dict[str, Any]:
     """Залити фото/відео з ПК у галерею пристрою (з медіа-скануванням)."""
-    serial = body.serial or DEFAULT_SERIAL
+    serial = body.serial or default_serial()
     dest_dir = body.dest_dir or "/sdcard/DCIM/Camera"
     try:
         r = device_profile.push_media(serial, body.source, dest_dir)
